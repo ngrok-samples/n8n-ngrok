@@ -1,0 +1,19 @@
+{
+  "name": "@ngrok/n8n",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "description": "One command to expose n8n webhooks through ngrok",
+  "type": "module",
+  "private": "true",
+  "dependencies": {
+    "@ngrok/ngrok": "^1.8.1",
+    "ws": "^8.23.1",
+    "yaml": "^2.9.1"
+  }
+}
