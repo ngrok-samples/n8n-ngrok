@@ -6,9 +6,9 @@ They need Docker running and an ngrok authtoken (`NGROK_AUTHTOKEN` or the ngrok 
 | Script | Checks |
 |---|---|
 | `owner-check.mjs [image]` | How a fresh n8n reports "no owner yet", and that the flag flips after setup |
-| `policy-check.mjs` | Built-in traffic policy against a live tunnel, SDK start time, dev domain, offline status |
+| `policy-check.mjs [policy]` | A traffic policy (default `policies/webhooks-only.yml`) against a live tunnel, SDK start time, dev domain, offline status |
 | `pages-check.mjs` | Real Form Trigger and hosted Chat Trigger pages through the tunnel |
-| `policy.mjs` | The built-in "editor stays local" policy (one rule) |
+| `policy.mjs` | Loads a YAML/JSON policy file into the JSON string the SDK takes |
 
 ```sh
 npm install

@@ -5,7 +5,7 @@
 import ngrok from '@ngrok/ngrok';
 import { randomUUID } from 'node:crypto';
 import { findAuthtoken, startN8n, waitForHealthy, removeContainer, rawRequest, docker, LOCAL, PORT, CONTAINER } from './lib.mjs';
-import { builtInPolicy } from './policy.mjs';
+import { loadPolicy, WEBHOOKS_ONLY } from './policy.mjs';
 
 const BROWSER_ID = randomUUID();
 let cookie = '';
@@ -23,10 +23,10 @@ async function api(method, path, body) {
 }
 
 const { token } = findAuthtoken();
-const listener = await ngrok.forward({ addr: PORT, authtoken: token, traffic_policy: JSON.stringify(builtInPolicy()) });
+const listener = await ngrok.forward({ addr: PORT, authtoken: token, traffic_policy: loadPolicy(WEBHOOKS_ONLY) });
 const url = listener.url();
 const volume = `n8n-ngrok-pages-${Date.now()}`;
-startN8n({ volume, env: { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1', N8N_EDITOR_BASE_URL: LOCAL } });
+startN8n({ volume, env: { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' } });
 try {
   await waitForHealthy();
   for (;;) { const r = await fetch(`${LOCAL}/rest/settings`).catch(() => null); if (r?.headers.get('content-type')?.includes('json')) break; await new Promise((r) => setTimeout(r, 500)); }
@@ -61,7 +61,7 @@ try {
     if (external.length) console.log(`  external assets (not affected by policy): ${[...new Set(external)].join(', ')}`);
     for (const asset of [...new Set(local)]) {
       const r = await rawRequest(url, asset, { headers: browserUA });
-      const blocked = r.body.includes("isn't public") || r.status === 400;
+      const blocked = r.body.includes('webhooks-only');
       console.log(`  ${blocked ? 'BLOCKED' : 'ok     '} ${r.status} ${asset}`);
     }
     if (!local.length) console.log('  no same-origin assets referenced');

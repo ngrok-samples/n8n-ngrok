@@ -1,0 +1,45 @@
+# Webhooks-only: keep the n8n editor off the internet, let everything external callers need through.
+#
+#   n8n-ngrok --traffic-policy policies/webhooks-only.yml
+#
+# Public (reaches n8n):
+#   /webhook/  /webhook-test/  /webhook-waiting/   triggers, "Listen for test event", resume links
+#   /form/     /form-test/     /form-waiting/      Form Trigger pages and multi-step forms
+#   /mcp/      /mcp-test/                          MCP Server Trigger
+#   /agent-webhook/                                n8n Agents webhook channel
+#   /healthz                                       uptime checks
+# Everything else (editor, /rest API, /api/v1, /metrics, /mcp-server) gets a page saying why.
+#
+# If you renamed n8n's endpoints (N8N_ENDPOINT_WEBHOOK etc.) or run under N8N_PATH, edit the prefixes.
+#
+# Why raw_path and not path: ngrok normalizes req.url.path ("/rest/../webhook/x" becomes "/webhook/x")
+# but forwards the raw path to n8n. Matching on path would let a request be judged as a webhook and
+# delivered as something else. raw_path is exactly what n8n receives. Query strings are not part of it.
+on_http_request:
+  - name: webhooks-only
+    expressions:
+      - >-
+        !(req.url.raw_path.startsWith('/webhook/') ||
+          req.url.raw_path.startsWith('/webhook-test/') ||
+          req.url.raw_path.startsWith('/webhook-waiting/') ||
+          req.url.raw_path.startsWith('/form/') ||
+          req.url.raw_path.startsWith('/form-test/') ||
+          req.url.raw_path.startsWith('/form-waiting/') ||
+          req.url.raw_path.startsWith('/mcp/') ||
+          req.url.raw_path.startsWith('/mcp-test/') ||
+          req.url.raw_path.startsWith('/agent-webhook/') ||
+          req.url.raw_path == '/healthz')
+    actions:
+      - type: custom-response
+        config:
+          status_code: 403
+          headers:
+            content-type: text/html
+          body: |
+            <!doctype html><title>n8n editor is not public</title>
+            <body style="font-family:system-ui;max-width:40rem;margin:4rem auto;line-height:1.5">
+            <h1>The n8n editor isn't public</h1>
+            <p>This address only receives webhooks, forms, MCP and agent requests.
+            It is blocked by the <code>webhooks-only</code> traffic policy attached to this endpoint.
+            Open the editor on the machine running n8n, or edit the policy to allow this path.</p>
+            </body>
