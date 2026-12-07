@@ -65,7 +65,7 @@ function explain(e: Error & { errorCode?: string }, domain?: string): string {
     case 'ERR_NGROK_300':
       return 'Your ngrok authtoken was revoked. Create a new one at https://dashboard.ngrok.com/get-started/your-authtoken';
     case 'ERR_NGROK_334':
-      return `Another ngrok agent is already serving ${domain ?? 'this domain'}. This is usually an \`ngrok http\` you started earlier. Stop it and rerun.`;
+      return `Another ngrok agent is already serving ${domain ?? 'your dev domain'}. This is usually an \`ngrok http\` or another n8n-ngrok you started earlier (maybe on another machine with the same ngrok account). Stop it and rerun.`;
     case 'ERR_NGROK_108':
       return 'Your ngrok account has reached its limit of simultaneous agents. Stop another agent and rerun.';
     case 'ERR_NGROK_319':

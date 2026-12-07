@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# End-to-end jobs share one ngrok dev domain, so never run two workflows at once.
+concurrency:
+  group: e2e-ngrok-domain
+  cancel-in-progress: false
+
 jobs:
   unit:
     runs-on: ${{ matrix.os }}
