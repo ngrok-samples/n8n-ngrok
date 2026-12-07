@@ -1,9 +1,12 @@
 // The built-in "editor stays local" traffic policy (CENG-65 default mode).
 export const PUBLIC_PREFIXES = ['/webhook/', '/webhook-waiting/', '/form/', '/form-waiting/'];
 
+// Match on raw_path: the exact path n8n will receive. req.url.path is normalized by ngrok
+// (dot segments resolved, %2f decoded), so deciding on it while ngrok forwards the raw path
+// lets "/rest/../webhook/x" or "/webhook%2fx" be judged as one path and delivered as another.
 const isPublic = [
-  ...PUBLIC_PREFIXES.map((p) => `req.url.path.startsWith('${p}')`),
-  "req.url.path == '/healthz'",
+  ...PUBLIC_PREFIXES.map((p) => `req.url.raw_path.startsWith('${p}')`),
+  "req.url.raw_path == '/healthz'",
 ].join(' || ');
 
 export function builtInPolicy({ editorUrl = 'http://localhost:5678' } = {}) {
@@ -16,11 +19,12 @@ export function builtInPolicy({ editorUrl = 'http://localhost:5678' } = {}) {
   return {
     on_http_request: [
       {
-        // ngrok evaluates req.url.path after normalizing it, but forwards the raw path.
-        // "/rest/../webhook/x" would pass as /webhook/x and reach n8n as /rest/../webhook/x.
-        // Reject dot segments, encoded dots/slashes and backslashes outright.
-        name: 'reject-ambiguous-paths',
-        expressions: ["req.url.raw_path.matches('(?i)(/\\\\.|%2e|%2f|%5c|\\\\\\\\)')"],
+        // Second layer: reject any segment that is exactly "." or ".." in any spelling
+        // (literal, %2e, mixed, with / \\ %2f %5c separators). Legit webhook URLs never contain
+        // such segments; dots inside names ("my.hook", ".well-known", "file..txt") still pass.
+        // Query strings are not part of raw_path, so they are never inspected.
+        name: 'reject-dot-segments',
+        expressions: ["req.url.raw_path.matches('(?i)(^|/|\\\\\\\\|%2f|%5c)(\\\\.|%2e){1,2}($|/|\\\\\\\\|%2f|%5c)')"],
         actions: [{ type: 'custom-response', config: { status_code: 400, body: 'bad path' } }],
       },
       {
