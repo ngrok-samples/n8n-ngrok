@@ -42,6 +42,20 @@ one-time change. If n8n runs in Docker on the same machine, the launcher checks 
 Every webhook lives under the same URL: `https://<your-domain>/webhook/<path>`. Add integrations as new
 workflows; there's no need to run the launcher twice.
 
+### Connecting accounts (Google, Slack, Microsoft, ...)
+
+Many n8n nodes connect to your accounts with a "Sign in with ..." button (OAuth). The provider sends
+your browser back to n8n's **public URL**, and n8n only accepts it if you're logged in to n8n there.
+So when connecting an account, **open the editor at your public URL**, not `localhost`. From
+`localhost`, the sign-in ends with "Error: Unauthorized".
+
+In the provider's developer console, use the **OAuth Redirect URL** that n8n shows on the credential
+screen. On ngrok's free plan you'll see ngrok's browser warning page during the sign-in; click through.
+Once connected, n8n refreshes the tokens itself, so you only need the public editor while connecting.
+
+For Google Sheets, enable both the **Google Sheets API** and the **Google Drive API** in your Google
+Cloud project.
+
 ### Choosing your domain
 
 By default you get your ngrok account's free dev domain, which never changes. To use your own:

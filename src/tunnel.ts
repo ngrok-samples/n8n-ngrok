@@ -38,9 +38,35 @@ export interface ForwardOptions {
   onStatus?: (status: string) => void;
 }
 
-export async function openTunnel(o: ForwardOptions): Promise<Listener> {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * After a previous run exits, ngrok can keep its endpoint online for a few seconds, so an immediate
+ * rerun gets ERR_NGROK_334. Retry briefly before treating it as a real conflict.
+ */
+export async function openTunnel(o: ForwardOptions, log?: (msg: string) => void): Promise<Listener> {
+  const deadline = Date.now() + 20_000;
+  let told = false;
+  for (;;) {
+    try {
+      return await forwardOnce(o);
+    } catch (e) {
+      const code = (e as { errorCode?: string }).errorCode ?? /ERR_NGROK_\d+/.exec((e as Error).message)?.[0];
+      if (code !== 'ERR_NGROK_334' || Date.now() > deadline) throw new Error(explain(e as Error & { errorCode?: string }, o.domain));
+      if (!told) { log?.('Waiting for your previous session to release the domain...'); told = true; }
+      await sleep(2000);
+    }
+  }
+}
+
+/** End the whole ngrok session on exit so the domain is released right away for the next run. */
+export async function closeAll(): Promise<void> {
+  if (ngrok) await ngrok.kill().catch(() => {});
+}
+
+async function forwardOnce(o: ForwardOptions): Promise<Listener> {
   const sdk = loadSdk();
-  try {
+  {
     return await sdk.forward({
       addr: o.addr,
       authtoken: o.authtoken,
@@ -50,8 +76,6 @@ export async function openTunnel(o: ForwardOptions): Promise<Listener> {
       onStatusChange: o.onStatus,
       // Pooling stays off: a second agent on the same domain must fail loudly, not split webhook traffic.
     });
-  } catch (e) {
-    throw new Error(explain(e as Error & { errorCode?: string }, o.domain));
   }
 }
 

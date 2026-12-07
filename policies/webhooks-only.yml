@@ -10,6 +10,10 @@
 #   /healthz                                       uptime checks
 # Everything else (editor, /rest API, /api/v1, /metrics, /mcp-server) gets a page saying why.
 #
+# Connecting accounts (Google, Slack, ... "Sign in with" buttons) needs the editor and the OAuth callback
+# (/rest/oauth2-credential/callback) on the public URL, which this policy blocks. Connect your accounts
+# before attaching it, or run without it briefly when adding a new one. Connected accounts keep working.
+#
 # If you renamed n8n's endpoints (N8N_ENDPOINT_WEBHOOK etc.) or run under N8N_PATH, edit the prefixes.
 #
 # Why raw_path and not path: ngrok normalizes req.url.path ("/rest/../webhook/x" becomes "/webhook/x")

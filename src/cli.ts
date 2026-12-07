@@ -9,7 +9,7 @@ import {
 import { fail, log, pipeWithPrefix, warn } from './log.js';
 import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
-import { loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
+import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const CONTAINER = 'n8n-ngrok';
@@ -71,7 +71,7 @@ interface Session {
  * n8n needs the URL at startup, but nothing should be public until an owner exists.
  */
 async function learnPublicUrl(s: Session): Promise<string> {
-  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: s.domain, version: VERSION });
+  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: s.domain, version: VERSION }, log);
   const url = probe.url()!;
   await probe.close();
   const state = readState();
@@ -96,7 +96,7 @@ async function goPublic(s: Session): Promise<() => void> {
   const open = () => openTunnel({
     addr: s.addr, authtoken: s.auth.token, domain: s.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
     onStatus: (st) => { if (!s.stopping) (st === 'connected' ? log : warn)(`ngrok ${st}`); },
-  });
+  }, log);
   s.listener = await open();
   return startWatchdog(s.listener.url()!, async () => {
     await s.listener?.close().catch(() => {});
@@ -143,6 +143,7 @@ async function runManaged(s: Session, port: number): Promise<number> {
     log('Stopping...');
     stopWatchdog();
     await s.listener?.close().catch(() => {});
+    await closeAll();
     stopContainer(CONTAINER);
   };
   process.on('SIGINT', () => void shutdown());
@@ -229,6 +230,7 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
       clearInterval(keepAlive);
       stopWatchdog();
       await s.listener?.close().catch(() => {});
+      await closeAll();
       resolve();
     };
     process.on('SIGINT', () => void shutdown());
@@ -253,7 +255,14 @@ function banner(url: string, local: string, hasPolicy: boolean) {
     '',
     `  Public URL:  ${url}`,
     `  Webhooks:    ${url}/webhook/...`,
-    `  Editor:      ${local}  (also reachable at the public URL, behind n8n's login)`,
+    `  Editor:      ${url}`,
+    `               Use this one to connect accounts (Google, Slack, Microsoft, ...).`,
+    `               ${local} also works, but account sign-ins fail from there.`,
+    // n8n only accepts an OAuth callback from a browser logged in on the callback's address,
+    // and the callback always goes to the public URL.
+    ...(hasPolicy
+      ? ['               If your traffic policy blocks the public editor, connect accounts before attaching it.']
+      : []),
     '',
     '  Secure your instance (recommended):',
     '    1. Turn on two-factor login in n8n (Settings > Personal)',
