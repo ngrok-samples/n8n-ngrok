@@ -23,7 +23,8 @@ Modes:
   --tunnel-only              Don't start n8n: open a tunnel to an n8n that's already running
 
 Options:
-  --domain <domain>          Custom ngrok domain (default: your account's free dev domain)
+  --domain <domain>          ngrok domain to use, remembered for next time (or set NGROK_DOMAIN).
+                             Default: your account's free dev domain
   --traffic-policy <file>    Attach an ngrok traffic policy (YAML or JSON), e.g. policies/webhooks-only.yml
   --authtoken <token>        ngrok authtoken (default: NGROK_AUTHTOKEN, then the ngrok CLI's config)
   --port <port>              n8n's local port (default: 5678)
@@ -58,6 +59,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Shared state for the running session. */
 interface Session {
   auth: Authtoken;
+  domain?: string;
   addr: string | number;
   trafficPolicy?: string;
   listener?: Listener;
@@ -69,15 +71,15 @@ interface Session {
  * n8n needs the URL at startup, but nothing should be public until an owner exists.
  */
 async function learnPublicUrl(s: Session): Promise<string> {
-  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: args.domain, version: VERSION });
+  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: s.domain, version: VERSION });
   const url = probe.url()!;
   await probe.close();
-  const { lastUrl } = readState();
-  if (lastUrl && lastUrl !== url) {
-    warn(`Your public URL changed from ${lastUrl} to ${url}.`);
+  const state = readState();
+  if (state.lastUrl && state.lastUrl !== url) {
+    warn(`Your public URL changed from ${state.lastUrl} to ${url}.`);
     warn('Webhooks registered with the old URL (e.g. GitHub, Stripe) may need updating.');
   }
-  writeState({ lastUrl: url });
+  writeState({ ...state, lastUrl: url, lastDomain: s.domain ?? state.lastDomain });
   return url;
 }
 
@@ -92,7 +94,7 @@ async function ownerGate(local: string, isAlive: () => boolean) {
 
 async function goPublic(s: Session): Promise<() => void> {
   const open = () => openTunnel({
-    addr: s.addr, authtoken: s.auth.token, domain: args.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
+    addr: s.addr, authtoken: s.auth.token, domain: s.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
     onStatus: (st) => { if (!s.stopping) (st === 'connected' ? log : warn)(`ngrok ${st}`); },
   });
   s.listener = await open();
@@ -271,6 +273,16 @@ function exitMessage() {
 
 // ---------------------------------------------------------------- entry
 
+/** --domain, then NGROK_DOMAIN, then the domain chosen last time. Always says which, so nothing changes silently. */
+function resolveDomain(): string | undefined {
+  const clean = (d: string) => d.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (args.domain) { log(`Using domain ${clean(args.domain)} (--domain; remembered for next time)`); return clean(args.domain); }
+  if (process.env.NGROK_DOMAIN) { log(`Using domain ${clean(process.env.NGROK_DOMAIN)} (NGROK_DOMAIN)`); return clean(process.env.NGROK_DOMAIN); }
+  const last = readState().lastDomain;
+  if (last) { log(`Using domain ${last} from your last run (pass --domain to change it)`); return last; }
+  return undefined; // the account's dev domain
+}
+
 async function main(): Promise<number> {
   if (args.help) { process.stdout.write(HELP); return 0; }
   if (args.version) { process.stdout.write(`${VERSION}\n`); return 0; }
@@ -288,8 +300,9 @@ async function main(): Promise<number> {
   const trafficPolicy = args['traffic-policy'] ? loadTrafficPolicy(args['traffic-policy']) : undefined;
   if (args['keep-awake']) keepAwake();
 
+  const domain = resolveDomain();
   const tunnelOnly = Boolean(args['tunnel-only']);
-  const session: Session = { auth, trafficPolicy, stopping: false, addr: tunnelOnly ? `${args.host}:${port}` : port };
+  const session: Session = { auth, domain, trafficPolicy, stopping: false, addr: tunnelOnly ? `${args.host}:${port}` : port };
   return tunnelOnly ? runTunnelOnly(session, args.host!, port) : runManaged(session, port);
 }
 

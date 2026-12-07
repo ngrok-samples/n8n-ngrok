@@ -72,6 +72,8 @@ function explain(e: Error & { errorCode?: string }, domain?: string): string {
       return `The domain ${domain} isn't on your ngrok account. Add it at https://dashboard.ngrok.com/domains or omit --domain to use your free dev domain.`;
     case 'ERR_NGROK_320':
       return `The domain ${domain} belongs to another ngrok account.`;
+    case 'ERR_NGROK_313':
+      return `Choosing your own domain (${domain}) needs a paid ngrok plan. Upgrade at https://dashboard.ngrok.com/billing, or omit --domain to use your free dev domain.`;
     default:
       return `ngrok couldn't start the tunnel: ${e.message}`;
   }

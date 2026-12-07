@@ -42,6 +42,19 @@ one-time change. If n8n runs in Docker on the same machine, the launcher checks 
 Every webhook lives under the same URL: `https://<your-domain>/webhook/<path>`. Add integrations as new
 workflows; there's no need to run the launcher twice.
 
+### Choosing your domain
+
+By default you get your ngrok account's free dev domain, which never changes. To use your own:
+
+```sh
+node dist/cli.js --domain hooks.example.com
+```
+
+Picking a name on ngrok's domain (e.g. `my-n8n.ngrok.app`) or using your own domain (e.g.
+`hooks.example.com`, set up under Domains in the ngrok dashboard) needs a paid ngrok plan. The domain is
+remembered for next time; you can also set `NGROK_DOMAIN`. If your URL ever changes, the launcher warns
+you, because webhooks registered with the old URL (e.g. on GitHub or Stripe) need updating by hand.
+
 ## Secure your instance
 
 Like the old `--tunnel`, the whole instance is reachable at your URL, behind n8n's login. We strongly

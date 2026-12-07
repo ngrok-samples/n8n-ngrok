@@ -35,7 +35,11 @@ export function resolveAuthtoken(flag?: string): Authtoken | undefined {
 const STATE_FILE = join(
   process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'n8n-ngrok', 'state.json');
 
-interface State { lastUrl?: string }
+interface State {
+  lastUrl?: string;
+  /** Domain the user explicitly chose (--domain or NGROK_DOMAIN), reused when they don't pass one. */
+  lastDomain?: string;
+}
 
 export function readState(): State {
   try { return JSON.parse(readFileSync(STATE_FILE, 'utf8')) as State; } catch { return {}; }
