@@ -30,7 +30,7 @@ export function loadTrafficPolicy(file: string): string {
 }
 
 export interface ForwardOptions {
-  port: number;
+  addr: string | number;
   authtoken: string;
   domain?: string;
   trafficPolicy?: string;
@@ -42,7 +42,7 @@ export async function openTunnel(o: ForwardOptions): Promise<Listener> {
   const sdk = loadSdk();
   try {
     return await sdk.forward({
-      addr: o.port,
+      addr: o.addr,
       authtoken: o.authtoken,
       domain: o.domain,
       traffic_policy: o.trafficPolicy,

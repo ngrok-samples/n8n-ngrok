@@ -1,138 +1,253 @@
 #!/usr/bin/env node
 // n8n-ngrok: one command to run n8n with a public ngrok URL for webhooks.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { resolveAuthtoken, readState, writeState } from './config.js';
-import { containerRunning, dockerAvailable, imageVersion, runN8n, stopContainer } from './docker.js';
+import { resolveAuthtoken, readState, writeState, type Authtoken } from './config.js';
+import {
+  containerEnv, containerOnPort, containerRunning, containerVersion, dockerAvailable, imageVersion, runN8n, stopContainer,
+} from './docker.js';
 import { fail, log, pipeWithPrefix, warn } from './log.js';
 import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
+import { keepAwake, startWatchdog } from './supervise.js';
 import { loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const CONTAINER = 'n8n-ngrok';
 
 const HELP = `n8n-ngrok ${VERSION}: run n8n with a public ngrok URL for webhooks
 
 Usage: n8n-ngrok [options]
 
+Modes:
+  (default)                  Start n8n in Docker with the ngrok URL set, then open the tunnel
+  --tunnel-only              Don't start n8n: open a tunnel to an n8n that's already running
+
+Options:
   --domain <domain>          Custom ngrok domain (default: your account's free dev domain)
   --traffic-policy <file>    Attach an ngrok traffic policy (YAML or JSON), e.g. policies/webhooks-only.yml
   --authtoken <token>        ngrok authtoken (default: NGROK_AUTHTOKEN, then the ngrok CLI's config)
-  --port <port>              Local port for n8n (default: 5678)
+  --port <port>              n8n's local port (default: 5678)
+  --host <host>              With --tunnel-only: where n8n runs (default: localhost)
   --volume <name>            Docker volume for n8n data (default: n8n-ngrok-data)
   --n8n-version <tag>        n8n image tag (default: latest; uses the image on disk if present)
+  --env-file <file>          Extra n8n settings to pass to the container (timezone, database, ...)
+  --keep-awake               macOS: stop the Mac from idle-sleeping while running
   -h, --help                 Show this help
   -v, --version              Show version
 `;
 
 const { values: args } = parseArgs({
   options: {
+    'tunnel-only': { type: 'boolean' },
     domain: { type: 'string' },
     'traffic-policy': { type: 'string' },
     authtoken: { type: 'string' },
     port: { type: 'string', default: '5678' },
+    host: { type: 'string', default: 'localhost' },
     volume: { type: 'string', default: 'n8n-ngrok-data' },
     'n8n-version': { type: 'string', default: 'latest' },
+    'env-file': { type: 'string' },
+    'keep-awake': { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
   },
 });
 
-const CONTAINER = 'n8n-ngrok';
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function main(): Promise<number> {
-  if (args.help) { process.stdout.write(HELP); return 0; }
-  if (args.version) { process.stdout.write(`${VERSION}\n`); return 0; }
+/** Shared state for the running session. */
+interface Session {
+  auth: Authtoken;
+  addr: string | number;
+  trafficPolicy?: string;
+  listener?: Listener;
+  stopping: boolean;
+}
 
-  // --- Preflight: nothing is public yet ---
-  const port = Number(args.port);
-  const local = `http://localhost:${port}`;
-  const image = `docker.n8n.io/n8nio/n8n:${args['n8n-version']}`;
-
-  const auth = resolveAuthtoken(args.authtoken);
-  if (!auth) {
-    fail('No ngrok authtoken found. Get one at https://dashboard.ngrok.com/get-started/your-authtoken');
-    fail('Then run with NGROK_AUTHTOKEN=<token>, or `ngrok config add-authtoken <token>` once.');
-    return 1;
-  }
-  if (!dockerAvailable()) { fail('Docker is not running. Start Docker and rerun.'); return 1; }
-  if (containerRunning(CONTAINER)) {
-    fail('n8n-ngrok is already running. New webhooks are new workflows on the same URL; no need to run it twice.');
-    return 1;
-  }
-  const trafficPolicy = args['traffic-policy'] ? loadTrafficPolicy(args['traffic-policy']) : undefined;
-
-  const vWarn = versionWarning(imageVersion(image));
-  if (vWarn) warn(vWarn);
-
-  // --- 1. Learn the public URL. n8n needs it at startup, but the tunnel must stay closed until an owner exists. ---
-  log(`Using authtoken from ${auth.source}`);
-  const probe = await openTunnel({ port, authtoken: auth.token, domain: args.domain, version: VERSION });
+/**
+ * Open the tunnel just long enough to learn the public URL, then close it.
+ * n8n needs the URL at startup, but nothing should be public until an owner exists.
+ */
+async function learnPublicUrl(s: Session): Promise<string> {
+  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: args.domain, version: VERSION });
   const url = probe.url()!;
   await probe.close();
-
   const { lastUrl } = readState();
   if (lastUrl && lastUrl !== url) {
     warn(`Your public URL changed from ${lastUrl} to ${url}.`);
     warn('Webhooks registered with the old URL (e.g. GitHub, Stripe) may need updating.');
   }
   writeState({ lastUrl: url });
+  return url;
+}
 
-  // --- 2. Start n8n bound to localhost only, with the public URL baked in ---
-  log(`Starting n8n (${image})`);
-  const n8n = runN8n({
-    image, container: CONTAINER, volume: args.volume!, port,
-    env: { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' },
+/** Never put an unclaimed instance on the internet. */
+async function ownerGate(local: string, isAlive: () => boolean) {
+  if (await hasOwner(local)) return;
+  warn('n8n has no owner account yet. Whoever reaches a new instance first becomes its owner.');
+  warn(`Create yours at ${local}, then the public URL opens automatically. (Ctrl+C to quit)`);
+  await waitForOwner(local, isAlive);
+  log('Owner account found.');
+}
+
+async function goPublic(s: Session): Promise<() => void> {
+  const open = () => openTunnel({
+    addr: s.addr, authtoken: s.auth.token, domain: args.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
+    onStatus: (st) => { if (!s.stopping) (st === 'connected' ? log : warn)(`ngrok ${st}`); },
   });
-  let alive = true;
-  pipeWithPrefix(n8n.stdout!);
-  pipeWithPrefix(n8n.stderr!);
-  const exited = new Promise<number>((resolve) => n8n.on('exit', (code) => { alive = false; resolve(code ?? 1); }));
+  s.listener = await open();
+  return startWatchdog(s.listener.url()!, async () => {
+    await s.listener?.close().catch(() => {});
+    s.listener = await open();
+  });
+}
 
-  let listener: Listener | undefined;
-  let stopping = false;
+function envLines(url: string) {
+  return [`N8N_WEBHOOK_URL=${url}/`, `WEBHOOK_URL=${url}/`, 'N8N_PROXY_HOPS=1'];
+}
+
+// ---------------------------------------------------------------- default mode: we run n8n
+
+async function runManaged(s: Session, port: number): Promise<number> {
+  const local = `http://localhost:${port}`;
+  const image = `docker.n8n.io/n8nio/n8n:${args['n8n-version']}`;
+  if (!dockerAvailable()) { fail('Docker is not running. Start Docker and rerun.'); return 1; }
+  if (containerRunning(CONTAINER)) {
+    fail('n8n-ngrok is already running. New webhooks are new workflows on the same URL; no need to run it twice.');
+    return 1;
+  }
+  if (args['env-file'] && !existsSync(args['env-file'])) { fail(`--env-file not found: ${args['env-file']}`); return 1; }
+  const vWarn = versionWarning(imageVersion(image));
+  if (vWarn) warn(vWarn);
+
+  const url = await learnPublicUrl(s);
+  const start = () => {
+    const child = runN8n({
+      image, container: CONTAINER, volume: args.volume!, port, envFile: args['env-file'],
+      env: { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' },
+    });
+    pipeWithPrefix(child.stdout!);
+    pipeWithPrefix(child.stderr!);
+    const state = { alive: true, exited: new Promise<number>((r) => child.on('exit', (c) => { state.alive = false; r(c ?? 1); })) };
+    return state;
+  };
+
+  log(`Starting n8n (${image})`);
+  let n8n = start();
+  let stopWatchdog = () => {};
   const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
+    if (s.stopping) return;
+    s.stopping = true;
     log('Stopping...');
-    await listener?.close().catch(() => {});
+    stopWatchdog();
+    await s.listener?.close().catch(() => {});
     stopContainer(CONTAINER);
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 
   try {
-    await waitUntilReady(local, () => alive);
-
-    // --- 3. Owner check: never put an unclaimed instance on the internet ---
-    if (!(await hasOwner(local))) {
-      warn('n8n has no owner account yet. Whoever reaches a new instance first becomes its owner.');
-      warn(`Create yours at ${local}, then the public URL opens automatically. (Ctrl+C to quit)`);
-      await waitForOwner(local, () => alive);
-      log('Owner account found.');
-    }
-
-    // --- 4. Go public ---
-    listener = await openTunnel({
-      port, authtoken: auth.token, domain: args.domain, trafficPolicy, version: VERSION,
-      onStatus: (s) => { if (!stopping) (s === 'connected' ? log : warn)(`ngrok ${s}`); },
-    });
+    await waitUntilReady(local, () => n8n.alive);
+    await ownerGate(local, () => n8n.alive);
+    stopWatchdog = await goPublic(s);
   } catch (e) {
     fail((e as Error).message);
     await shutdown();
-    await exited;
+    await n8n.exited;
+    return 1;
+  }
+  banner(url, local, Boolean(s.trafficPolicy));
+
+  // If n8n crashes, restart it and keep the tunnel up. Give up after 5 crashes in 10 minutes.
+  const crashes: number[] = [];
+  for (;;) {
+    const code = await n8n.exited;
+    if (s.stopping) break;
+    const now = Date.now();
+    crashes.push(now);
+    while (crashes.length && now - crashes[0]! > 10 * 60_000) crashes.shift();
+    if (crashes.length > 5) {
+      fail(`n8n keeps exiting (code ${code}); giving up. Check the [n8n] logs above.`);
+      await shutdown();
+      return code || 1;
+    }
+    warn(`n8n exited unexpectedly (code ${code}). Restarting it; the public URL stays up.`);
+    await sleep(2000 * crashes.length);
+    if (s.stopping) break;
+    n8n = start();
+    try { await waitUntilReady(local, () => n8n.alive); log('n8n is back.'); } catch { /* loop handles the next exit */ }
+  }
+  exitMessage();
+  return 0;
+}
+
+// ---------------------------------------------------------------- --tunnel-only: user runs n8n
+
+async function runTunnelOnly(s: Session, host: string, port: number): Promise<number> {
+  const local = `http://${host}:${port}`;
+  try {
+    await waitUntilReady(local, () => true, 10_000);
+  } catch {
+    fail(`No n8n found at ${local}. Start n8n first, or point to it with --host / --port.`);
     return 1;
   }
 
-  banner(url, local, Boolean(trafficPolicy));
-  const code = await exited;
-  await shutdown();
-  log('Stopped. Webhooks will fail while n8n-ngrok is not running.');
-  log('For an always-on setup, see the Docker Compose guide in the README.');
-  return stopping ? 0 : code;
+  const url = await learnPublicUrl(s);
+
+  // If n8n runs in Docker on this machine, we can check its settings and version.
+  const container = host === 'localhost' || host === '127.0.0.1' ? containerOnPort(port) : undefined;
+  if (container) {
+    const vWarn = versionWarning(containerVersion(container));
+    if (vWarn) warn(vWarn);
+  }
+  const env = container ? containerEnv(container) : undefined;
+  const configured = env && (env.N8N_WEBHOOK_URL ?? env.WEBHOOK_URL)?.replace(/\/$/, '');
+  if (configured === url) {
+    log(`n8n (container ${container}) is already using ${url}.`);
+  } else {
+    const lines = envLines(url).map((l) => `    ${l}`).join('\n');
+    const why = configured ? `n8n is set to ${configured}, not your ngrok URL.`
+      : env ? `n8n (container ${container}) isn't using your ngrok URL yet.`
+      : "n8n needs your ngrok URL in its settings, or it keeps showing and registering localhost webhook URLs.";
+    warn(why);
+    console.error(`\n  Add these to n8n's environment (docker-compose.yml, .env, ...) and restart n8n once:\n\n${lines}\n\n  Your URL is permanent, so this is a one-time change.\n`);
+  }
+
+  await ownerGate(local, () => true);
+
+  let stopWatchdog = () => {};
+  // Nothing else holds the event loop open in this mode: the SDK's listener doesn't (ngrok-javascript #159),
+  // and there's no child process. Without this, Node exits right after the banner and takes the tunnel with it.
+  const keepAlive = setInterval(() => {}, 1 << 30);
+  const done = new Promise<void>((resolve) => {
+    const shutdown = async () => {
+      if (s.stopping) return;
+      s.stopping = true;
+      log('Stopping...');
+      clearInterval(keepAlive);
+      stopWatchdog();
+      await s.listener?.close().catch(() => {});
+      resolve();
+    };
+    process.on('SIGINT', () => void shutdown());
+    process.on('SIGTERM', () => void shutdown());
+  });
+  try {
+    stopWatchdog = await goPublic(s);
+  } catch (e) {
+    fail((e as Error).message);
+    return 1;
+  }
+  banner(url, local, Boolean(s.trafficPolicy));
+  await done;
+  exitMessage();
+  return 0;
 }
 
+// ---------------------------------------------------------------- shared output
+
 function banner(url: string, local: string, hasPolicy: boolean) {
-  const lines = [
+  console.error([
     '',
     `  Public URL:  ${url}`,
     `  Webhooks:    ${url}/webhook/...`,
@@ -141,15 +256,41 @@ function banner(url: string, local: string, hasPolicy: boolean) {
     '  Secure your instance (recommended):',
     '    1. Turn on two-factor login in n8n (Settings > Personal)',
     '    2. Add authentication to your Webhook and MCP trigger nodes',
-    hasPolicy
-      ? '    3. Traffic policy attached ✓'
-      : '    3. Attach a traffic policy: --traffic-policy policies/webhooks-only.yml',
+    hasPolicy ? '    3. Traffic policy attached ✓' : '    3. Attach a traffic policy: --traffic-policy policies/webhooks-only.yml',
     '    4. Keep n8n updated',
     '',
     '  Ctrl+C to stop',
     '',
-  ];
-  console.error(lines.join('\n'));
+  ].join('\n'));
+}
+
+function exitMessage() {
+  log('Stopped. Webhooks will fail while n8n-ngrok is not running.');
+  log('For an always-on setup, see the Docker Compose guide in the README.');
+}
+
+// ---------------------------------------------------------------- entry
+
+async function main(): Promise<number> {
+  if (args.help) { process.stdout.write(HELP); return 0; }
+  if (args.version) { process.stdout.write(`${VERSION}\n`); return 0; }
+
+  const port = Number(args.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { fail(`Invalid --port: ${args.port}`); return 1; }
+
+  const auth = resolveAuthtoken(args.authtoken);
+  if (!auth) {
+    fail('No ngrok authtoken found. Get one at https://dashboard.ngrok.com/get-started/your-authtoken');
+    fail('Then run with NGROK_AUTHTOKEN=<token>, or `ngrok config add-authtoken <token>` once.');
+    return 1;
+  }
+  log(`Using authtoken from ${auth.source}`);
+  const trafficPolicy = args['traffic-policy'] ? loadTrafficPolicy(args['traffic-policy']) : undefined;
+  if (args['keep-awake']) keepAwake();
+
+  const tunnelOnly = Boolean(args['tunnel-only']);
+  const session: Session = { auth, trafficPolicy, stopping: false, addr: tunnelOnly ? `${args.host}:${port}` : port };
+  return tunnelOnly ? runTunnelOnly(session, args.host!, port) : runManaged(session, port);
 }
 
 main().then((code) => process.exit(code), (e) => { fail((e as Error).message); process.exit(1); });

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end smoke test: fresh instance -> owner gate -> tunnel opens -> Ctrl+C stops everything.
 set -u
+# Usage: N8N_VERSION=2.50.8 ./test/smoke.sh   (default: latest)
 VOL="n8n-ngrok-smoke-$$"
 LOG="$(mktemp)"
-node dist/cli.js --volume "$VOL" >"$LOG" 2>&1 &
+ENVF="$(mktemp)"; echo "GENERIC_TIMEZONE=Europe/Berlin" > "$ENVF"
+node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" --env-file "$ENVF" >"$LOG" 2>&1 &
 PID=$!
-cleanup() { kill -INT $PID 2>/dev/null; wait $PID 2>/dev/null; docker volume rm "$VOL" >/dev/null 2>&1; rm -f "$LOG"; }
+cleanup() { kill -INT $PID 2>/dev/null; wait $PID 2>/dev/null; docker volume rm "$VOL" >/dev/null 2>&1; rm -f "$LOG" "$ENVF"; }
 trap cleanup EXIT
 
 pass() { echo "PASS  $1"; }; failt() { echo "FAIL  $1"; FAILED=1; }; FAILED=0
@@ -27,10 +29,18 @@ H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pa
 W=$(curl -s "$PUB/webhook/nope" | head -c 40); [[ "$W" == *404* ]] && pass "public /webhook reaches n8n" || failt "webhook: $W"
 grep -q "Secure your instance" "$LOG" && pass "security checklist printed" || failt "no checklist"
 
+docker inspect -f '{{json .Config.Env}}' n8n-ngrok | grep -q 'GENERIC_TIMEZONE=Europe/Berlin' && pass "--env-file passed to n8n" || failt "--env-file not applied"
+
 # 3. Duplicate run is refused
 node dist/cli.js >/dev/null 2>"$LOG.dup"; grep -q "already running" "$LOG.dup" && pass "second run refused" || failt "second run not refused: $(cat $LOG.dup)"; rm -f "$LOG.dup"
 
-# 4. Ctrl+C stops tunnel and container
+# 4. If n8n crashes, it restarts and the public URL stays up
+docker kill n8n-ngrok >/dev/null
+for i in $(seq 1 90); do grep -q "n8n is back" "$LOG" && break; sleep 1; done
+grep -q "Restarting it; the public URL stays up" "$LOG" && grep -q "n8n is back" "$LOG" && pass "n8n restarted after crash" || failt "no restart after crash"
+H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public URL works after restart" || failt "after restart /healthz -> $H"
+
+# 5. Ctrl+C stops tunnel and container
 kill -INT $PID; wait $PID; RC=$?
 [ "$RC" = 0 ] && pass "exit code 0 on Ctrl+C" || failt "exit code $RC"
 docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container still running" || pass "container stopped"

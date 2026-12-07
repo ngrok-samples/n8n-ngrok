@@ -26,6 +26,19 @@ The launcher:
    `http://localhost:5678`. Otherwise whoever reached the URL first could claim your instance.
 4. Opens the tunnel on your account's permanent dev domain, so the URL stays the same across restarts.
 
+### Already running n8n?
+
+Attach a tunnel to it instead:
+
+```sh
+node dist/cli.js --tunnel-only            # n8n on localhost:5678
+node dist/cli.js --tunnel-only --port 8080 --host 192.168.1.20
+```
+
+It prints the lines to add to n8n's environment (`N8N_WEBHOOK_URL`, `WEBHOOK_URL`, `N8N_PROXY_HOPS`).
+n8n reads its public URL only at startup, so restart it once. Your ngrok URL is permanent, so it's a
+one-time change. If n8n runs in Docker on the same machine, the launcher checks the setting for you.
+
 Every webhook lives under the same URL: `https://<your-domain>/webhook/<path>`. Add integrations as new
 workflows; there's no need to run the launcher twice.
 
@@ -41,14 +54,27 @@ recommend:
    On ngrok's free plan, traffic policies spend your account credit.
 4. Keeping n8n updated.
 
+## Staying online
+
+- If n8n crashes, the launcher restarts it and keeps the public URL up.
+- A watchdog reconnects the tunnel if it dies silently.
+- `--keep-awake` (macOS) stops the Mac idle-sleeping while running. Closing the lid still sleeps it.
+
+Webhooks fail while the launcher is stopped. Stripe and Telegram retry for a while; Slack and Twilio
+mostly don't. For an always-on setup, run n8n with Docker Compose on a machine that stays on (guide coming).
+
 ## Options
 
-Run `node dist/cli.js --help`.
+Run `node dist/cli.js --help`. Highlights: `--tunnel-only`, `--traffic-policy <file>`, `--domain`,
+`--env-file <file>` (extra n8n settings such as timezone or database), `--volume`, `--n8n-version`.
 
 ## Development
 
 - `npm run build` compiles `src/` to `dist/`.
-- `test/smoke.sh` runs an end-to-end test against a fresh n8n (needs Docker and an ngrok authtoken).
+- `npm test` runs unit tests.
+- `test/smoke.sh` (`N8N_VERSION=2.50.8 ./test/smoke.sh`) and `test/tunnel-only.sh` run end-to-end tests
+  against real n8n (need Docker and an ngrok authtoken). CI runs them for n8n 1.x, 2.x and 3.x when the
+  `NGROK_AUTHTOKEN` repo secret is set.
 - `prototype/` holds the research scripts behind the design (traffic policy, owner check, form/chat pages).
 
 ## License

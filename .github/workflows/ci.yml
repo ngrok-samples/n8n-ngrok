@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      # Loads the native ngrok module for this platform; fails if the prebuilt binary is missing.
+      - run: node -e "require('@ngrok/ngrok'); console.log('ngrok native module OK on', process.platform, process.arch)"
+
+  e2e:
+    # Needs a real ngrok authtoken (repo secret NGROK_AUTHTOKEN). Skipped on forks and when unset.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: unit
+    runs-on: ubuntu-latest
+    strategy:
+      # Every run uses the account's single dev domain; parallel runs would fail with ERR_NGROK_334.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        n8n: ['1.123.21', '2.50.8', 'latest']
+    env:
+      NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Skip without authtoken
+        if: ${{ env.NGROK_AUTHTOKEN == '' }}
+        run: echo "NGROK_AUTHTOKEN secret not set; skipping end-to-end tests." && exit 0
+      - name: Pull n8n ${{ matrix.n8n }}
+        if: ${{ env.NGROK_AUTHTOKEN != '' }}
+        run: docker pull -q docker.n8n.io/n8nio/n8n:${{ matrix.n8n }}
+      - name: Smoke test (managed mode)
+        if: ${{ env.NGROK_AUTHTOKEN != '' }}
+        run: N8N_VERSION=${{ matrix.n8n }} ./test/smoke.sh
+      - name: Tunnel-only test
+        if: ${{ env.NGROK_AUTHTOKEN != '' && matrix.n8n == 'latest' }}
+        run: ./test/tunnel-only.sh
