@@ -10,6 +10,7 @@ import { fail, log, pipeWithPrefix, warn } from './log.js';
 import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
+import { writeCompose } from './compose.js';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const CONTAINER = 'n8n-ngrok';
@@ -17,10 +18,13 @@ const CONTAINER = 'n8n-ngrok';
 const HELP = `n8n-ngrok ${VERSION}: run n8n with a public ngrok URL for webhooks
 
 Usage: n8n-ngrok [options]
+       n8n-ngrok compose [--dir <folder>]
 
 Modes:
   (default)                  Start n8n in Docker with the ngrok URL set, then open the tunnel
   --tunnel-only              Don't start n8n: open a tunnel to an n8n that's already running
+  compose                    Write an always-on docker-compose.yml + .env (n8n and the tunnel,
+                             restarted automatically, survives reboots)
 
 Options:
   --domain <domain>          ngrok domain to use, remembered for next time (or set NGROK_DOMAIN).
@@ -33,11 +37,17 @@ Options:
   --n8n-version <tag>        n8n image tag (default: latest; uses the image on disk if present)
   --env-file <file>          Extra n8n settings to pass to the container (timezone, database, ...)
   --keep-awake               macOS: stop the Mac from idle-sleeping while running
+  --wait <seconds>           With --tunnel-only: how long to wait for n8n to come up (default: 10)
+  --n8n-configured           With --tunnel-only: n8n already has the ngrok URL set; skip the hint
+  --local-url <url>          With --tunnel-only: the editor address to show users, if different from
+                             --host/--port (e.g. http://localhost:5678 when n8n runs in Docker)
+  --dir <folder>             With compose: where to write the files (default: current folder)
   -h, --help                 Show this help
   -v, --version              Show version
 `;
 
-const { values: args } = parseArgs({
+const { values: args, positionals } = parseArgs({
+  allowPositionals: true,
   options: {
     'tunnel-only': { type: 'boolean' },
     domain: { type: 'string' },
@@ -49,6 +59,10 @@ const { values: args } = parseArgs({
     'n8n-version': { type: 'string', default: 'latest' },
     'env-file': { type: 'string' },
     'keep-awake': { type: 'boolean' },
+    wait: { type: 'string', default: '10' },
+    'n8n-configured': { type: 'boolean' },
+    'local-url': { type: 'string' },
+    dir: { type: 'string', default: '.' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
   },
@@ -84,10 +98,10 @@ async function learnPublicUrl(s: Session): Promise<string> {
 }
 
 /** Never put an unclaimed instance on the internet. */
-async function ownerGate(local: string, isAlive: () => boolean) {
+async function ownerGate(local: string, isAlive: () => boolean, shown = local) {
   if (await hasOwner(local)) return;
   warn('n8n has no owner account yet. Whoever reaches a new instance first becomes its owner.');
-  warn(`Create yours at ${local}, then the public URL opens automatically. (Ctrl+C to quit)`);
+  warn(`Create yours at ${shown}, then the public URL opens automatically.`);
   await waitForOwner(local, isAlive);
   log('Owner account found.');
 }
@@ -188,8 +202,10 @@ async function runManaged(s: Session, port: number): Promise<number> {
 
 async function runTunnelOnly(s: Session, host: string, port: number): Promise<number> {
   const local = `http://${host}:${port}`;
+  const waitMs = Number(args.wait) * 1000;
+  if (waitMs > 10_000) log(`Waiting up to ${args.wait}s for n8n at ${local}...`);
   try {
-    await waitUntilReady(local, () => true, 10_000);
+    await waitUntilReady(local, () => true, waitMs);
   } catch {
     fail(`No n8n found at ${local}. Start n8n first, or point to it with --host / --port.`);
     return 1;
@@ -205,7 +221,9 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
   }
   const env = container ? containerEnv(container) : undefined;
   const configured = env && (env.N8N_WEBHOOK_URL ?? env.WEBHOOK_URL)?.replace(/\/$/, '');
-  if (configured === url) {
+  if (args['n8n-configured']) {
+    // e.g. the Compose setup, which sets the URL itself; we can't inspect n8n from inside a container.
+  } else if (configured === url) {
     log(`n8n (container ${container}) is already using ${url}.`);
   } else {
     const lines = envLines(url).map((l) => `    ${l}`).join('\n');
@@ -216,7 +234,8 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
     console.error(`\n  Add these to n8n's environment (docker-compose.yml, .env, ...) and restart n8n once:\n\n${lines}\n\n  Your URL is permanent, so this is a one-time change.\n`);
   }
 
-  await ownerGate(local, () => true);
+  const shown = args['local-url'] ?? local;
+  await ownerGate(local, () => true, shown);
 
   let stopWatchdog = () => {};
   // Nothing else holds the event loop open in this mode: the SDK's listener doesn't (ngrok-javascript #159),
@@ -242,7 +261,7 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
     fail((e as Error).message);
     return 1;
   }
-  banner(url, local, Boolean(s.trafficPolicy));
+  banner(url, shown, Boolean(s.trafficPolicy));
   await done;
   exitMessage();
   return 0;
@@ -270,14 +289,45 @@ function banner(url: string, local: string, hasPolicy: boolean) {
     hasPolicy ? '    3. Traffic policy attached ✓' : '    3. Attach a traffic policy: --traffic-policy policies/webhooks-only.yml',
     '    4. Keep n8n updated',
     '',
-    '  Ctrl+C to stop',
-    '',
+    ...(process.stdin.isTTY ? ['  Ctrl+C to stop', ''] : []),
   ].join('\n'));
 }
 
 function exitMessage() {
   log('Stopped. Webhooks will fail while n8n-ngrok is not running.');
-  log('For an always-on setup, see the Docker Compose guide in the README.');
+  log('For an always-on setup that survives reboots, run: n8n-ngrok compose');
+}
+
+// ---------------------------------------------------------------- compose: always-on setup
+
+async function writeComposeSetup(auth: Authtoken, domain: string | undefined): Promise<number> {
+  // The compose file needs the domain spelled out; learn the dev domain by opening the tunnel briefly.
+  const s: Session = { auth, domain, stopping: false, addr: Number(args.port) };
+  const url = await learnPublicUrl(s);
+  await closeAll();
+  const host = new URL(url).host;
+  const image = `docker.n8n.io/n8nio/n8n:${args['n8n-version']}`;
+  try {
+    const files = writeCompose(args.dir!, auth.token, host, image);
+    log(`Wrote ${files.join(' and ')}`);
+  } catch (e) {
+    fail((e as Error).message);
+    return 1;
+  }
+  console.error([
+    '',
+    `  Public URL: ${url}`,
+    '',
+    '  Next:',
+    `    cd ${args.dir}`,
+    '    docker compose up -d',
+    '    docker compose logs -f ngrok      # first run: create your n8n owner at http://localhost:5678',
+    '',
+    '  n8n and the tunnel now restart automatically, including after a reboot.',
+    "  Don't run plain n8n-ngrok with the same domain at the same time; they'd compete for it.",
+    '',
+  ].join('\n'));
+  return 0;
 }
 
 // ---------------------------------------------------------------- entry
@@ -310,6 +360,10 @@ async function main(): Promise<number> {
   if (args['keep-awake']) keepAwake();
 
   const domain = resolveDomain();
+
+  if (positionals[0] === 'compose') return writeComposeSetup(auth, domain);
+  if (positionals.length) { fail(`Unknown command: ${positionals.join(' ')}. Run n8n-ngrok --help.`); return 1; }
+
   const tunnelOnly = Boolean(args['tunnel-only']);
   const session: Session = { auth, domain, trafficPolicy, stopping: false, addr: tunnelOnly ? `${args.host}:${port}` : port };
   return tunnelOnly ? runTunnelOnly(session, args.host!, port) : runManaged(session, port);

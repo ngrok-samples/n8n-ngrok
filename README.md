@@ -88,7 +88,47 @@ recommend:
 - `--keep-awake` (macOS) stops the Mac idle-sleeping while running. Closing the lid still sleeps it.
 
 Webhooks fail while the launcher is stopped. Stripe and Telegram retry for a while; Slack and Twilio
-mostly don't. For an always-on setup, run n8n with Docker Compose on a machine that stays on (guide coming).
+mostly don't. For anything beyond development, use the always-on setup below.
+
+## Always-on with Docker Compose
+
+On a machine that stays on (home server, Raspberry Pi, VPS):
+
+```sh
+node dist/cli.js compose --dir ~/n8n
+cd ~/n8n
+docker compose up -d
+docker compose logs -f ngrok    # first run: create your n8n owner at http://localhost:5678
+```
+
+`compose` writes a `docker-compose.yml` and a private `.env` (your authtoken and domain). It runs n8n plus
+an `n8n-ngrok` container in tunnel-only mode, both with `restart: unless-stopped`, so they come back after
+crashes and reboots. Don't run the plain launcher with the same domain at the same time; they'd compete
+for it.
+
+**Already have n8n in Compose?** Add the tunnel as a service and point it at your n8n service:
+
+```yaml
+services:
+  n8n:
+    # ...your existing service, plus:
+    environment:
+      N8N_WEBHOOK_URL: https://${NGROK_DOMAIN}/
+      WEBHOOK_URL: https://${NGROK_DOMAIN}/
+      N8N_PROXY_HOPS: "1"
+
+  ngrok:
+    build: https://github.com/ngrok-samples/n8n-ngrok.git#main
+    restart: unless-stopped
+    depends_on: [n8n]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
+      NGROK_DOMAIN: ${NGROK_DOMAIN}
+    command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678"]
+```
+
+Put `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` in your `.env`. Your dev domain is under Domains in the
+[ngrok dashboard](https://dashboard.ngrok.com/domains). Then `docker compose up -d`.
 
 ## Options
 
@@ -99,6 +139,7 @@ Run `node dist/cli.js --help`. Highlights: `--tunnel-only`, `--traffic-policy <f
 
 - `npm run build` compiles `src/` to `dist/`.
 - `npm test` runs unit tests.
+- `test/compose.sh` runs the Compose setup end to end, including crash recovery.
 - `test/smoke.sh` (`N8N_VERSION=2.50.8 ./test/smoke.sh`) and `test/tunnel-only.sh` run end-to-end tests
   against real n8n (need Docker and an ngrok authtoken). CI runs them for n8n 1.x, 2.x and 3.x when the
   `NGROK_AUTHTOKEN` repo secret is set.
