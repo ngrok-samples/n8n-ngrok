@@ -11,6 +11,8 @@ import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
 import { writeCompose } from './compose.js';
+import { nativeN8nVersion, portInUse, runNative, stopNative } from './native.js';
+import type { ChildProcess } from 'node:child_process';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const CONTAINER = 'n8n-ngrok';
@@ -33,6 +35,8 @@ Options:
   --authtoken <token>        ngrok authtoken (default: NGROK_AUTHTOKEN, then the ngrok CLI's config)
   --port <port>              n8n's local port (default: 5678)
   --host <host>              With --tunnel-only: where n8n runs (default: localhost)
+  --runtime <docker|native>  How to run n8n (default: docker). native runs the n8n on your PATH
+                             (npm install -g n8n), with your usual ~/.n8n data. n8n 3.x is Docker-only.
   --volume <name>            Docker volume for n8n data (default: n8n-ngrok-data)
   --n8n-version <tag>        n8n image tag (default: latest; uses the image on disk if present)
   --env-file <file>          Extra n8n settings to pass to the container (timezone, database, ...)
@@ -57,6 +61,7 @@ const { values: args, positionals } = parseArgs({
     host: { type: 'string', default: 'localhost' },
     volume: { type: 'string', default: 'n8n-ngrok-data' },
     'n8n-version': { type: 'string', default: 'latest' },
+    runtime: { type: 'string', default: 'docker' },
     'env-file': { type: 'string' },
     'keep-awake': { type: 'boolean' },
     wait: { type: 'string', default: '10' },
@@ -127,28 +132,59 @@ function envLines(url: string) {
 async function runManaged(s: Session, port: number): Promise<number> {
   const local = `http://localhost:${port}`;
   const image = `docker.n8n.io/n8nio/n8n:${args['n8n-version']}`;
-  if (!dockerAvailable()) { fail('Docker is not running. Start Docker and rerun.'); return 1; }
-  if (containerRunning(CONTAINER)) {
-    fail('n8n-ngrok is already running. New webhooks are new workflows on the same URL; no need to run it twice.');
+  const runtime = args.runtime;
+  if (runtime !== 'docker' && runtime !== 'native') { fail(`Unknown --runtime ${runtime}. Use docker or native.`); return 1; }
+  if (args['env-file'] && !existsSync(args['env-file'])) { fail(`--env-file not found: ${args['env-file']}`); return 1; }
+
+  let version: string | undefined;
+  if (runtime === 'docker') {
+    if (!dockerAvailable()) {
+      const native = nativeN8nVersion();
+      fail('Docker is not running. Start Docker and rerun.');
+      if (native) fail(`You also have n8n ${native} installed; to use it instead, rerun with --runtime native.`);
+      return 1;
+    }
+    if (containerRunning(CONTAINER)) {
+      fail('n8n-ngrok is already running. New webhooks are new workflows on the same URL; no need to run it twice.');
+      return 1;
+    }
+    version = imageVersion(image);
+  } else {
+    version = nativeN8nVersion();
+    if (!version) {
+      fail("Couldn't find n8n on your PATH. Install it with `npm install -g n8n@2`, or use Docker (the default).");
+      fail('n8n 3.x is only published as a Docker image.');
+      return 1;
+    }
+    if (args.volume !== 'n8n-ngrok-data') warn('--volume only applies to Docker; native n8n uses your ~/.n8n folder.');
+    if (args['n8n-version'] !== 'latest') warn('--n8n-version only applies to Docker; using the installed n8n.');
+  }
+  if (await portInUse(port)) {
+    fail(`Port ${port} is already in use. Is n8n already running? Attach to it with --tunnel-only, or pick another --port.`);
     return 1;
   }
-  if (args['env-file'] && !existsSync(args['env-file'])) { fail(`--env-file not found: ${args['env-file']}`); return 1; }
-  const vWarn = versionWarning(imageVersion(image));
+  const vWarn = versionWarning(version);
   if (vWarn) warn(vWarn);
 
   const url = await learnPublicUrl(s);
+  const env = { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' };
+  let child: ChildProcess | undefined;
   const start = () => {
-    const child = runN8n({
-      image, container: CONTAINER, volume: args.volume!, port, envFile: args['env-file'],
-      env: { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' },
-    });
+    child = runtime === 'docker'
+      ? runN8n({ image, container: CONTAINER, volume: args.volume!, port, envFile: args['env-file'], env })
+      : runNative({ port, envFile: args['env-file'], env });
     pipeWithPrefix(child.stdout!);
     pipeWithPrefix(child.stderr!);
-    const state = { alive: true, exited: new Promise<number>((r) => child.on('exit', (c) => { state.alive = false; r(c ?? 1); })) };
+    const c = child;
+    const state = { alive: true, exited: new Promise<number>((r) => c.on('exit', (code) => { state.alive = false; r(code ?? 1); })) };
     return state;
   };
+  const stopN8n = async () => {
+    if (runtime === 'docker') stopContainer(CONTAINER);
+    else if (child) await stopNative(child);
+  };
 
-  log(`Starting n8n (${image})`);
+  log(runtime === 'docker' ? `Starting n8n (${image})` : `Starting n8n ${version} (native, data in your ~/.n8n)`);
   let n8n = start();
   let stopWatchdog = () => {};
   const shutdown = async () => {
@@ -158,7 +194,7 @@ async function runManaged(s: Session, port: number): Promise<number> {
     stopWatchdog();
     await s.listener?.close().catch(() => {});
     await closeAll();
-    stopContainer(CONTAINER);
+    await stopN8n();
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());

@@ -1,0 +1,16 @@
+# Test image for --runtime native: n8n 2.x installed from npm, plus this repo.
+#   docker build -f test/Dockerfile.native -t n8n-ngrok-native-test .
+#   docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test
+FROM node:24-bookworm-slim
+ARG N8N_VERSION=2.50.8
+RUN apt-get update && apt-get install -y --no-install-recommends curl procps ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && npm install -g --omit=dev n8n@${N8N_VERSION} && npm cache clean --force
+WORKDIR /repo
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json ./
+COPY src ./src
+COPY policies ./policies
+COPY test ./test
+RUN npm run build
+CMD ["./test/native.sh"]

@@ -10,7 +10,7 @@ trap cleanup EXIT
 
 node "$REPO/dist/cli.js" compose --dir "$DIR" >"$DIR/gen.log" 2>&1
 [ -f "$DIR/docker-compose.yml" ] && [ -f "$DIR/.env" ] && pass "compose files written" || { failt "compose files not written"; cat "$DIR/gen.log"; exit 1; }
-[ "$(stat -f %Lp "$DIR/.env" 2>/dev/null || stat -c %a "$DIR/.env")" = 600 ] && pass ".env is private (600)" || failt ".env permissions"
+[ "$(stat -c %a "$DIR/.env" 2>/dev/null || stat -f %Lp "$DIR/.env")" = 600 ] && pass ".env is private (600)" || failt ".env permissions"
 node "$REPO/dist/cli.js" compose --dir "$DIR" >"$DIR/gen2.log" 2>&1; grep -q "already exist" "$DIR/gen2.log" && pass "refuses to overwrite" || failt "overwrote existing files"
 DOMAIN=$(grep NGROK_DOMAIN= "$DIR/.env" | cut -d= -f2); PUB="https://$DOMAIN"
 

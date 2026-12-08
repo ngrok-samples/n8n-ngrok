@@ -26,6 +26,17 @@ The launcher:
    `http://localhost:5678`. Otherwise whoever reached the URL first could claim your instance.
 4. Opens the tunnel on your account's permanent dev domain, so the URL stays the same across restarts.
 
+### n8n installed with npm (2.x)?
+
+n8n 3.x is only published as a Docker image, but if you run n8n 2.x from npm, use it directly:
+
+```sh
+node dist/cli.js --runtime native
+```
+
+It runs `n8n start` from your PATH with your usual `~/.n8n` data, bound to `localhost`, with the public
+URL set. Everything else (owner check, banner, crash restart, Ctrl+C) works the same.
+
 ### Already running n8n?
 
 Attach a tunnel to it instead:
@@ -140,6 +151,8 @@ Run `node dist/cli.js --help`. Highlights: `--tunnel-only`, `--traffic-policy <f
 - `npm run build` compiles `src/` to `dist/`.
 - `npm test` runs unit tests.
 - `test/compose.sh` runs the Compose setup end to end, including crash recovery.
+- `test/native.sh` tests `--runtime native`. Run it in a container with n8n 2.x from npm:
+  `docker build -f test/Dockerfile.native -t n8n-ngrok-native-test . && docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test`
 - `test/smoke.sh` (`N8N_VERSION=2.50.8 ./test/smoke.sh`) and `test/tunnel-only.sh` run end-to-end tests
   against real n8n (need Docker and an ngrok authtoken). CI runs them for n8n 1.x, 2.x and 3.x when the
   `NGROK_AUTHTOKEN` repo secret is set.

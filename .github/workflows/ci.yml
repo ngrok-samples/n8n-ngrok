@@ -62,3 +62,23 @@ jobs:
       - name: Compose test
         if: ${{ env.NGROK_AUTHTOKEN != '' && matrix.n8n == 'latest' }}
         run: ./test/compose.sh
+
+  native:
+    # --runtime native against n8n 2.x installed from npm, inside a test container.
+    # Runs after e2e: both use the account's single dev domain.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: e2e
+    runs-on: ubuntu-latest
+    env:
+      NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip without authtoken
+        if: ${{ env.NGROK_AUTHTOKEN == '' }}
+        run: echo "NGROK_AUTHTOKEN secret not set; skipping." && exit 0
+      - name: Build test image (n8n 2.x from npm)
+        if: ${{ env.NGROK_AUTHTOKEN != '' }}
+        run: docker build -q -f test/Dockerfile.native -t n8n-ngrok-native-test .
+      - name: Native runtime test
+        if: ${{ env.NGROK_AUTHTOKEN != '' }}
+        run: docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test
