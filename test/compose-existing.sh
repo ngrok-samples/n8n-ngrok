@@ -6,7 +6,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$(mktemp -d)"; PROJ="n8nexisting$$"; FAILED=0
 pass() { echo "PASS  $1"; }; failt() { echo "FAIL  $1"; FAILED=1; }
 dc() { docker compose -p "$PROJ" --project-directory "$DIR" "$@"; }
-cleanup() { dc down -v --rmi local >/dev/null 2>&1; rm -rf "$DIR"; }
+cleanup() { dc down -v --rmi local >/dev/null 2>&1; docker rmi $(docker images --format "{{.Repository}}:{{.Tag}}" | grep "^ghcr.io/ngrok-samples/n8n-ngrok:") >/dev/null 2>&1; rm -rf "$DIR"; }
 trap cleanup EXIT
 
 # Learn this account's domain the way a user would (generate into a scratch folder, read .env).

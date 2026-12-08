@@ -113,7 +113,7 @@ docker compose logs -f ngrok    # first run: create your n8n owner at http://loc
 ```
 
 `compose` writes a `docker-compose.yml` and a private `.env` (your authtoken and domain). It runs n8n plus
-an `n8n-ngrok` container in tunnel-only mode, both with `restart: unless-stopped`, so they come back after
+the `ghcr.io/ngrok-samples/n8n-ngrok` container in tunnel-only mode, both with `restart: unless-stopped`, so they come back after
 crashes and reboots. Don't run the plain launcher with the same domain at the same time; they'd compete
 for it.
 
@@ -129,7 +129,7 @@ services:
       N8N_PROXY_HOPS: "1"
 
   ngrok:
-    build: https://github.com/ngrok-samples/n8n-ngrok.git#main
+    image: ghcr.io/ngrok-samples/n8n-ngrok:0.1
     restart: unless-stopped
     depends_on: [n8n]
     environment:

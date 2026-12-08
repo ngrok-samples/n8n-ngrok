@@ -16,6 +16,11 @@ function ngrokConfigPaths(): string[] {
   return paths;
 }
 
+/** Where the ngrok CLI keeps its config on this OS (where we save a token the user pastes). */
+export function ngrokConfigPath(): string {
+  return ngrokConfigPaths()[0]!;
+}
+
 /** Flag, then NGROK_AUTHTOKEN, then the ngrok CLI's own config, so existing ngrok users need no setup. */
 export function resolveAuthtoken(flag?: string): Authtoken | undefined {
   if (flag) return { token: flag, source: '--authtoken' };

@@ -5,12 +5,20 @@
   "scripts": {
     "test": "npm run build && node --test test/*.test.mjs",
     "build": "tsc",
-    "dev": "tsc && node dist/cli.js"
+    "dev": "tsc && node dist/cli.js",
+    "prepublishOnly": "npm run build"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "n8n",
+    "ngrok",
+    "webhook",
+    "tunnel",
+    "self-hosted",
+    "automation"
+  ],
+  "author": "ngrok",
   "license": "MIT",
-  "description": "One command to expose n8n webhooks through ngrok",
+  "description": "One command to run n8n with a public ngrok URL for webhooks. Replaces n8n's discontinued --tunnel.",
   "type": "module",
   "dependencies": {
     "@ngrok/ngrok": "^1.8.1",
@@ -30,5 +38,16 @@
   ],
   "engines": {
     "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ngrok-samples/n8n-ngrok.git"
+  },
+  "homepage": "https://github.com/ngrok-samples/n8n-ngrok#readme",
+  "bugs": {
+    "url": "https://github.com/ngrok-samples/n8n-ngrok/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

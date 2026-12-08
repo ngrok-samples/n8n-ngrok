@@ -11,6 +11,7 @@ import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
 import { writeCompose } from './compose.js';
+import { askHidden, saveAuthtoken } from './prompt.js';
 import { nativeN8nVersion, portInUse, runNative, stopNative } from './native.js';
 import type { ChildProcess } from 'node:child_process';
 
@@ -344,7 +345,7 @@ async function writeComposeSetup(auth: Authtoken, domain: string | undefined): P
   const host = new URL(url).host;
   const image = `docker.n8n.io/n8nio/n8n:${args['n8n-version']}`;
   try {
-    const files = writeCompose(args.dir!, auth.token, host, image);
+    const files = writeCompose(args.dir!, auth.token, host, image, VERSION);
     log(`Wrote ${files.join(' and ')}`);
   } catch (e) {
     fail((e as Error).message);
@@ -368,6 +369,18 @@ async function writeComposeSetup(auth: Authtoken, domain: string | undefined): P
 
 // ---------------------------------------------------------------- entry
 
+/** Interactive first run: ask for the token once and save it to the ngrok CLI's config. */
+async function firstRunAuthtoken(): Promise<Authtoken | undefined> {
+  log('No ngrok authtoken found. This is a one-time setup.');
+  log('Get yours (free) at https://dashboard.ngrok.com/get-started/your-authtoken');
+  const token = await askHidden('  Paste your authtoken (input hidden): ');
+  if (!token) return undefined;
+  if (!/^[A-Za-z0-9_]{20,}$/.test(token)) { fail("That doesn't look like an ngrok authtoken."); return undefined; }
+  const file = saveAuthtoken(token);
+  log(`Saved to ${file} (the ngrok CLI uses this file too).`);
+  return { token, source: file };
+}
+
 /** --domain, then NGROK_DOMAIN, then the domain chosen last time. Always says which, so nothing changes silently. */
 function resolveDomain(): string | undefined {
   const clean = (d: string) => d.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
@@ -385,7 +398,8 @@ async function main(): Promise<number> {
   const port = Number(args.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) { fail(`Invalid --port: ${args.port}`); return 1; }
 
-  const auth = resolveAuthtoken(args.authtoken);
+  let auth = resolveAuthtoken(args.authtoken);
+  if (!auth && process.stdin.isTTY) auth = await firstRunAuthtoken();
   if (!auth) {
     fail('No ngrok authtoken found. Get one at https://dashboard.ngrok.com/get-started/your-authtoken');
     fail('Then run with NGROK_AUTHTOKEN=<token>, or `ngrok config add-authtoken <token>` once.');

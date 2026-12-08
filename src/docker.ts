@@ -65,7 +65,11 @@ export function runN8n(opts: DockerOptions): ChildProcess {
     ...(opts.envFile ? ['--env-file', opts.envFile] : []), // user's own settings first...
     ...envArgs, // ...then ours, which win on conflict
     opts.image,
-  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // Own process group on macOS/Linux so Ctrl+C reaches only us. On Windows, detached would open a new console window.
+    detached: process.platform !== 'win32',
+  });
 }
 
 export function stopContainer(name: string): void {
