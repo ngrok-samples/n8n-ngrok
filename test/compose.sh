@@ -5,7 +5,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="$(mktemp -d)"; PROJ="n8nngroktest$$"; FAILED=0
 pass() { echo "PASS  $1"; }; failt() { echo "FAIL  $1"; FAILED=1; }
 dc() { docker compose -p "$PROJ" --project-directory "$DIR" "$@"; }
-cleanup() { dc down -v >/dev/null 2>&1; rm -rf "$DIR"; }
+cleanup() { dc down -v --rmi local >/dev/null 2>&1; rm -rf "$DIR"; }
 trap cleanup EXIT
 
 node "$REPO/dist/cli.js" compose --dir "$DIR" >"$DIR/gen.log" 2>&1
@@ -41,5 +41,24 @@ docker run --rm --privileged --pid=host alpine kill -9 "$PID" >/dev/null 2>&1
 for i in $(seq 1 120); do [ "$(dc logs ngrok 2>/dev/null | grep -c 'Public URL:')" -ge 2 ] && break; sleep 1; done
 [ "$(dc logs ngrok | grep -c 'Public URL:')" -ge 2 ] && pass "tunnel container restarted itself" || { failt "tunnel container did not come back"; dc logs ngrok | tail -15; }
 H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public URL works after tunnel restart" || failt "after tunnel restart /healthz -> $H"
+# Traffic policy: uncomment the generated lines and attach policies/webhooks-only.yml
+cp "$REPO/policies/webhooks-only.yml" "$DIR/policy.yml"
+sed -i.bak -e 's|^    # volumes:|    volumes:|' -e 's|^    #   - ./policy.yml|      - ./policy.yml|' -e 's|^    # command:|    command:|' "$DIR/docker-compose.yml"
+dc up -d >/dev/null 2>&1
+for i in $(seq 1 120); do dc logs ngrok 2>/dev/null | grep -q "Traffic policy attached" && break; sleep 1; done
+dc logs ngrok | grep -q "Traffic policy attached" && pass "policy attached via the generated compose lines" || { failt "policy not attached"; dc logs ngrok | tail -10; }
+for i in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz")" = 200 ] && break; sleep 1; done
+B=$(curl -s "$PUB/" | grep -c webhooks-only); [ "$B" -ge 1 ] && pass "policy blocks the editor" || failt "editor not blocked"
+H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "policy lets /healthz through" || failt "policy /healthz -> $H"
+
+# Reboot: restart the Docker daemon (CI only: it would also restart everything else on a dev machine)
+if [ "${COMPOSE_TEST_RESTART_DOCKER:-}" = 1 ]; then
+  sudo systemctl restart docker
+  for i in $(seq 1 180); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz")" = 200 ] && break; sleep 1; done
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz")" = 200 ] && pass "everything back after Docker daemon restart (reboot)" || { failt "not back after Docker restart"; dc ps; dc logs ngrok | tail -15; }
+else
+  echo "SKIP  Docker daemon restart (set COMPOSE_TEST_RESTART_DOCKER=1; CI does)"
+fi
+
 echo "--- sidecar log (trimmed)"; dc logs --no-log-prefix ngrok | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^\s*$' | tail -25
 exit $FAILED

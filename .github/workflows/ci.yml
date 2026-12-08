@@ -59,9 +59,12 @@ jobs:
       - name: Tunnel-only test
         if: ${{ env.NGROK_AUTHTOKEN != '' && matrix.n8n == 'latest' }}
         run: ./test/tunnel-only.sh
-      - name: Compose test
+      - name: Compose test (incl. Docker daemon restart, i.e. reboot)
         if: ${{ env.NGROK_AUTHTOKEN != '' && matrix.n8n == 'latest' }}
-        run: ./test/compose.sh
+        run: COMPOSE_TEST_RESTART_DOCKER=1 ./test/compose.sh
+      - name: README snippet for existing Compose setups
+        if: ${{ env.NGROK_AUTHTOKEN != '' && matrix.n8n == 'latest' }}
+        run: ./test/compose-existing.sh
 
   native:
     # --runtime native against n8n 2.x installed from npm, inside a test container.

@@ -150,7 +150,8 @@ Run `node dist/cli.js --help`. Highlights: `--tunnel-only`, `--traffic-policy <f
 
 - `npm run build` compiles `src/` to `dist/`.
 - `npm test` runs unit tests.
-- `test/compose.sh` runs the Compose setup end to end, including crash recovery.
+- `test/compose.sh` runs the Compose setup end to end: crash recovery, a traffic policy, and (in CI)
+  a Docker daemon restart. `test/compose-existing.sh` tests the README's existing-Compose snippet.
 - `test/native.sh` tests `--runtime native`. Run it in a container with n8n 2.x from npm:
   `docker build -f test/Dockerfile.native -t n8n-ngrok-native-test . && docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test`
 - `test/smoke.sh` (`N8N_VERSION=2.50.8 ./test/smoke.sh`) and `test/tunnel-only.sh` run end-to-end tests
