@@ -26,6 +26,8 @@ jobs:
       - run: npm test
       # Loads the native ngrok module for this platform; fails if the prebuilt binary is missing.
       - run: node -e "require('@ngrok/ngrok'); console.log('ngrok native module OK on', process.platform, process.arch)"
+      # Installs the npm pack tarball into an empty project, like `npx @ngrok/n8n` would, and runs it.
+      - run: node test/pack-check.mjs
 
   e2e:
     # Needs a real ngrok authtoken (repo secret NGROK_AUTHTOKEN). Skipped on forks and when unset.
