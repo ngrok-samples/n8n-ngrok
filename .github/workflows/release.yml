@@ -1,7 +1,8 @@
 name: release
 
 # Push a version tag (e.g. v0.1.0, matching package.json) to publish:
-#   - npm: @ngrok/n8n           (needs the NPM_TOKEN repo secret; skipped without it)
+#   - npm: @ngrok/n8n  via npm trusted publishing (GitHub OIDC, no token). Set up on npmjs.com under
+#     the package's Settings > Trusted Publisher: repo ngrok-samples/n8n-ngrok, workflow release.yml.
 #   - image: ghcr.io/ngrok-samples/n8n-ngrok:<version>, :<major>.<minor>, :latest (amd64 + arm64)
 on:
   push:
@@ -36,9 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # npm provenance
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      id-token: write # trusted publishing + provenance
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -46,13 +45,18 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
           cache: npm
+      # Trusted publishing needs npm >= 11.5.1; the npm bundled with Node 22 is older.
+      - run: npm install -g npm@latest
       - run: npm ci
       - name: Publish @ngrok/n8n
-        if: ${{ env.NODE_AUTH_TOKEN != '' }}
-        run: npm publish --access public --provenance
-      - name: Skip npm (no NPM_TOKEN secret)
-        if: ${{ env.NODE_AUTH_TOKEN == '' }}
-        run: echo "::warning::NPM_TOKEN secret not set; skipped npm publish."
+        run: |
+          version=$(node -p "require('./package.json').version")
+          # Skip a version that's already on npm, so rerunning the workflow is safe.
+          if npm view "@ngrok/n8n@${version}" version > /dev/null 2>&1; then
+            echo "@ngrok/n8n@${version} is already on npm. Skipping."
+          else
+            npm publish --access public
+          fi
 
   image:
     needs: check
