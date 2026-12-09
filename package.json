@@ -22,7 +22,6 @@
   "type": "module",
   "dependencies": {
     "@ngrok/ngrok": "^1.8.1",
-    "ws": "^8.23.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

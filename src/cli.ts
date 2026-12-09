@@ -4,15 +4,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { resolveAuthtoken, readState, writeState, type Authtoken } from './config.js';
 import {
-  containerEnv, containerOnPort, containerRunning, containerVersion, dockerAvailable, imageVersion, runN8n, stopContainer,
+  containerEnv, containerOnPort, containerRunning, containerVersion, dockerAvailable, imageVersion, killContainer, runN8n,
+  stopContainer,
 } from './docker.js';
 import { fail, log, pipeWithPrefix, warn } from './log.js';
-import { hasOwner, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
+import { hasOwner, startOwnerWatch, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
 import { writeCompose } from './compose.js';
 import { askHidden, saveAuthtoken } from './prompt.js';
-import { nativeN8nVersion, portInUse, runNative, stopNative } from './native.js';
+import { killNative, nativeN8nVersion, portInUse, runNative, stopNative } from './native.js';
+import net from 'node:net';
 import type { ChildProcess } from 'node:child_process';
 
 const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
@@ -84,14 +86,46 @@ interface Session {
   trafficPolicy?: string;
   listener?: Listener;
   stopping: boolean;
+  /** True while the tunnel is closed because n8n lost its owner (see goPublic). */
+  gated?: boolean;
+}
+
+/** Check intervals for the tunnel watchdog and the owner recheck. Tests shorten them. */
+const CHECK_MS = Number(process.env.N8N_NGROK_CHECK_MS) || 60_000;
+
+/** A local port nothing listens on, for the probe tunnel. */
+function unusedPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = srv.address() as net.AddressInfo;
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+/**
+ * Ctrl+C or SIGTERM runs shutdown. A second one quits right away: force() stops n8n without waiting.
+ */
+function onStopSignal(s: Session, shutdown: () => Promise<void>, force: () => void = () => {}) {
+  const handler = () => {
+    if (!s.stopping) { void shutdown(); return; }
+    warn('Stopping now, without waiting for n8n to shut down cleanly.');
+    force();
+    process.exit(130);
+  };
+  process.on('SIGINT', handler);
+  process.on('SIGTERM', handler);
 }
 
 /**
  * Open the tunnel just long enough to learn the public URL, then close it.
- * n8n needs the URL at startup, but nothing should be public until an owner exists.
+ * n8n needs the URL at startup, but nothing should be public until an owner exists, so the probe
+ * points at a port where nothing listens, never at n8n: n8n may be running already, without an owner.
  */
 async function learnPublicUrl(s: Session): Promise<string> {
-  const probe = await openTunnel({ addr: s.addr, authtoken: s.auth.token, domain: s.domain, version: VERSION }, log);
+  const addr = `127.0.0.1:${await unusedPort()}`;
+  const probe = await openTunnel({ addr, authtoken: s.auth.token, domain: s.domain, version: VERSION }, log);
   const url = probe.url()!;
   await probe.close();
   const state = readState();
@@ -112,16 +146,39 @@ async function ownerGate(local: string, isAlive: () => boolean, shown = local) {
   log('Owner account found.');
 }
 
-async function goPublic(s: Session): Promise<() => void> {
+/**
+ * Opens the tunnel, then keeps it healthy: reconnects it if it dies silently, and takes it offline
+ * again if n8n loses its owner while running, until a new owner is created at `shown`.
+ */
+async function goPublic(s: Session, local: string, shown: string): Promise<() => void> {
   const open = () => openTunnel({
     addr: s.addr, authtoken: s.auth.token, domain: s.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
-    onStatus: (st) => { if (!s.stopping) (st === 'connected' ? log : warn)(`ngrok ${st}`); },
+    onStatus: (st) => { if (!s.stopping && !s.gated) (st === 'connected' ? log : warn)(`ngrok ${st}`); },
   }, log);
   s.listener = await open();
-  return startWatchdog(s.listener.url()!, async () => {
+  const stopWatchdog = startWatchdog(s.listener.url()!, async () => {
+    if (s.gated || s.stopping) return; // the owner check closed it on purpose
     await s.listener?.close().catch(() => {});
     s.listener = await open();
-  });
+  }, CHECK_MS, () => Boolean(s.gated) || s.stopping);
+  const stopOwnerWatch = startOwnerWatch(local, async () => {
+    if (s.stopping) return;
+    s.gated = true;
+    warn('n8n has no owner account anymore (it was reset). Took the public URL offline so nobody else can claim it.');
+    warn(`Create a new owner at ${shown}, then the public URL opens again.`);
+    await s.listener?.close().catch(() => {});
+    s.listener = undefined;
+    try {
+      await waitForOwner(local, () => !s.stopping);
+      s.listener = await open();
+      log('Owner account found. The public URL is back online.');
+    } catch (e) {
+      if (!s.stopping) fail((e as Error).message);
+    } finally {
+      s.gated = false;
+    }
+  }, CHECK_MS);
+  return () => { stopWatchdog(); stopOwnerWatch(); };
 }
 
 function envLines(url: string) {
@@ -181,8 +238,12 @@ async function runManaged(s: Session, port: number): Promise<number> {
     return state;
   };
   const stopN8n = async () => {
-    if (runtime === 'docker') stopContainer(CONTAINER);
+    if (runtime === 'docker') await stopContainer(CONTAINER);
     else if (child) await stopNative(child);
+  };
+  const killN8n = () => {
+    if (runtime === 'docker') killContainer(CONTAINER);
+    else if (child) killNative(child);
   };
 
   log(runtime === 'docker' ? `Starting n8n (${image})` : `Starting n8n ${version} (native, data in your ~/.n8n)`);
@@ -197,17 +258,19 @@ async function runManaged(s: Session, port: number): Promise<number> {
     await closeAll();
     await stopN8n();
   };
-  process.on('SIGINT', () => void shutdown());
-  process.on('SIGTERM', () => void shutdown());
+  onStopSignal(s, shutdown, killN8n);
 
   try {
     await waitUntilReady(local, () => n8n.alive);
     await ownerGate(local, () => n8n.alive);
-    stopWatchdog = await goPublic(s);
+    stopWatchdog = await goPublic(s, local, local);
   } catch (e) {
-    fail((e as Error).message);
+    // Ctrl+C during startup stops n8n, which ends up here: that's a normal stop, not an error.
+    const stoppedByUser = s.stopping;
+    if (!stoppedByUser) fail((e as Error).message);
     await shutdown();
     await n8n.exited;
+    if (stoppedByUser) { log('Stopped.'); return 0; }
     return 1;
   }
   banner(url, local, Boolean(s.trafficPolicy));
@@ -289,11 +352,10 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
       await closeAll();
       resolve();
     };
-    process.on('SIGINT', () => void shutdown());
-    process.on('SIGTERM', () => void shutdown());
+    onStopSignal(s, shutdown);
   });
   try {
-    stopWatchdog = await goPublic(s);
+    stopWatchdog = await goPublic(s, local, shown);
   } catch (e) {
     fail((e as Error).message);
     return 1;

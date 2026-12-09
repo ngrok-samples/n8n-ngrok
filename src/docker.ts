@@ -72,6 +72,21 @@ export function runN8n(opts: DockerOptions): ChildProcess {
   });
 }
 
-export function stopContainer(name: string): void {
-  docker(['stop', '-t', '10', name]);
+/**
+ * Async, so a second Ctrl+C can still be handled while Docker gives n8n up to 10s to shut down.
+ * Runs in its own process group: a second Ctrl+C in the terminal must not cancel the stop itself.
+ */
+export function stopContainer(name: string, timeoutSec = 10): Promise<void> {
+  return new Promise((resolve) => {
+    const p = spawn('docker', ['stop', '-t', String(timeoutSec), name], {
+      stdio: 'ignore', detached: process.platform !== 'win32',
+    });
+    p.on('exit', () => resolve());
+    p.on('error', () => resolve());
+  });
+}
+
+/** Second Ctrl+C: stop the container right away. */
+export function killContainer(name: string): void {
+  spawn('docker', ['kill', name], { stdio: 'ignore', detached: process.platform !== 'win32' }).unref();
 }

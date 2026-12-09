@@ -29,10 +29,36 @@ export async function waitUntilReady(base: string, isAlive: () => boolean, timeo
   throw new Error(`n8n was not ready after ${timeoutMs / 1000}s`);
 }
 
-/** A fresh n8n with no owner lets whoever reaches it first become the owner. */
+/**
+ * true: n8n has an owner. false: it doesn't, so whoever reaches it first becomes the owner.
+ * undefined: we can't tell right now (n8n is down or restarting).
+ */
+export async function ownerState(base: string): Promise<boolean | undefined> {
+  const show = (await getSettings(base))?.userManagement?.showSetupOnFirstLoad;
+  return show === undefined ? undefined : !show;
+}
+
 export async function hasOwner(base: string): Promise<boolean> {
-  const s = await getSettings(base);
-  return s?.userManagement?.showSetupOnFirstLoad === false;
+  return (await ownerState(base)) === true;
+}
+
+/**
+ * Keeps checking for an owner after the tunnel is open, in case n8n is reset while we run
+ * (`n8n user-management:reset`, or its data folder wiped). Calls onLost when n8n says it has none;
+ * a down or restarting n8n doesn't count.
+ */
+export function startOwnerWatch(base: string, onLost: () => Promise<void>, intervalMs = 60_000): () => void {
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      if ((await ownerState(base)) === false) await onLost();
+    } catch { /* onLost reports its own problems */ }
+    busy = false;
+  }, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 export async function waitForOwner(base: string, isAlive: () => boolean): Promise<void> {

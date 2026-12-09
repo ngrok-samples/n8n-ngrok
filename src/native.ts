@@ -1,6 +1,6 @@
 // Runs an n8n installed with npm (`n8n start`), for n8n 2.x users who don't use Docker.
 // n8n 3.x is only published as a Docker image.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import net from 'node:net';
 
@@ -58,19 +58,42 @@ export function runNative(o: NativeOptions): ChildProcess {
   });
 }
 
-/** SIGTERM the process group, give n8n time to shut down, then SIGKILL. */
+/**
+ * On Windows, n8n runs under a shell (n8n is a .cmd there), so killing the child would stop only the
+ * shell and leave n8n holding the port. taskkill /T stops the whole tree.
+ */
+function killTreeWindows(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => resolve());
+  });
+}
+
+/** SIGTERM the process group, give n8n time to shut down, then SIGKILL. On Windows, end the process tree. */
 export async function stopNative(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise<void>((r) => child.once('exit', () => r()));
+  if (process.platform === 'win32') {
+    if (child.pid) await killTreeWindows(child.pid);
+    else child.kill();
+    await exited;
+    return;
+  }
   const signal = (sig: NodeJS.Signals) => {
     try {
-      if (process.platform === 'win32' || !child.pid) child.kill(sig);
-      else process.kill(-child.pid, sig);
+      if (child.pid) process.kill(-child.pid, sig);
+      else child.kill(sig);
     } catch { /* already gone */ }
   };
   signal('SIGTERM');
   const done = await Promise.race([exited.then(() => true), sleep(20_000).then(() => false)]);
   if (!done) { signal('SIGKILL'); await exited; }
+}
+
+/** Second Ctrl+C: stop n8n right away, without waiting for a clean shutdown. */
+export function killNative(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (process.platform === 'win32') { void killTreeWindows(child.pid); return; }
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
 }
 
 /** True if something already listens on 127.0.0.1:port. */

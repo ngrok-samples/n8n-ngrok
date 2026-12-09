@@ -8,11 +8,14 @@ import { warn, log } from './log.js';
  * We look for ngrok's own error code rather than a 200, so a user's traffic policy that blocks the
  * probed path can't cause false alarms.
  */
-export function startWatchdog(url: string, reconnect: () => Promise<void>, intervalMs = 60_000): () => void {
+export function startWatchdog(
+  url: string, reconnect: () => Promise<void>, intervalMs = 60_000, paused: () => boolean = () => false,
+): () => void {
   let misses = 0;
   let busy = false;
   const timer = setInterval(async () => {
     if (busy) return;
+    if (paused()) { misses = 0; return; } // we closed the tunnel on purpose
     busy = true;
     try {
       const r = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(15_000), headers: { 'user-agent': 'n8n-ngrok-watchdog' } });

@@ -5,6 +5,8 @@ set -u
 VOL="n8n-ngrok-smoke-$$"
 LOG="$(mktemp)"
 ENVF="$(mktemp)"; echo "GENERIC_TIMEZONE=Europe/Berlin" > "$ENVF"
+# Owner recheck and watchdog every 5s instead of every minute, so the reset test is quick.
+export N8N_NGROK_CHECK_MS=5000
 node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" --env-file "$ENVF" >"$LOG" 2>&1 &
 PID=$!
 cleanup() { kill -INT $PID 2>/dev/null; wait $PID 2>/dev/null; docker volume rm "$VOL" >/dev/null 2>&1; rm -f "$LOG" "$ENVF"; }
@@ -40,10 +42,43 @@ for i in $(seq 1 90); do grep -q "n8n is back" "$LOG" && break; sleep 1; done
 grep -q "Restarting it; the public URL stays up" "$LOG" && grep -q "n8n is back" "$LOG" && pass "n8n restarted after crash" || failt "no restart after crash"
 H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public URL works after restart" || failt "after restart /healthz -> $H"
 
-# 5. Ctrl+C stops tunnel and container
+# 5. If n8n loses its owner while running, the public URL goes offline until a new owner exists
+docker exec n8n-ngrok n8n user-management:reset >/dev/null 2>&1
+for i in $(seq 1 30); do grep -q "no owner account anymore" "$LOG" && break; sleep 1; done
+grep -q "no owner account anymore" "$LOG" && pass "owner reset detected while running" || failt "owner reset not detected"
+CODE=$(curl -s -o /dev/null -w '%{http_code} %header{ngrok-error-code}' "$PUB/rest/settings")
+[[ "$CODE" == *ERR_NGROK_3200* ]] && pass "public URL offline after owner reset ($CODE)" || failt "public URL should be offline after reset, got $CODE"
+curl -s -o /dev/null -X POST http://localhost:5678/rest/owner/setup -H 'content-type: application/json' \
+  -d '{"email":"owner2@example.com","firstName":"Smoke","lastName":"Test","password":"Smoke-Test-Passw0rd"}'
+for i in $(seq 1 30); do grep -q "public URL is back online" "$LOG" && break; sleep 1; done
+grep -q "public URL is back online" "$LOG" && pass "public URL back after new owner" || failt "public URL did not come back"
+H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public /healthz -> 200 after new owner" || failt "after new owner /healthz -> $H"
+
+# 6. Ctrl+C stops tunnel and container
 kill -INT $PID; wait $PID; RC=$?
 [ "$RC" = 0 ] && pass "exit code 0 on Ctrl+C" || failt "exit code $RC"
 docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container still running" || pass "container stopped"
 grep -q "Webhooks will fail while" "$LOG" && pass "exit message printed" || failt "no exit message"
+# 7. A second Ctrl+C quits right away and still removes the container
+node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" >"$LOG.2" 2>&1 &
+PID2=$!
+for i in $(seq 1 90); do grep -q "Public URL:" "$LOG.2" && break; sleep 1; done
+kill -INT $PID2; sleep 0.5; kill -INT $PID2
+T0=$(date +%s); wait $PID2; RC=$?; T=$(( $(date +%s) - T0 ))
+[ "$RC" = 130 ] && [ "$T" -le 3 ] && pass "second Ctrl+C quits at once (exit $RC, ${T}s)" || failt "second Ctrl+C: exit $RC after ${T}s"
+for i in $(seq 1 15); do docker inspect n8n-ngrok >/dev/null 2>&1 || break; sleep 1; done
+docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container left running after force quit" || pass "container gone after force quit"
+
+# 8. Ctrl+C while n8n is still starting is a normal stop, not an error
+node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" >"$LOG.3" 2>&1 &
+PID3=$!
+for i in $(seq 1 60); do grep -q "Starting n8n" "$LOG.3" && break; sleep 0.5; done
+sleep 1; kill -INT $PID3; wait $PID3; RC=$?
+STRIPPED=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG.3")
+[ "$RC" = 0 ] && grep -q "Stopped" <<<"$STRIPPED" && ! grep -q "exited before it was ready" <<<"$STRIPPED" \
+  && pass "Ctrl+C during startup stops cleanly" || failt "Ctrl+C during startup: exit $RC: $(grep -v '\[n8n\]' <<<"$STRIPPED" | tail -5)"
+docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container left running after startup Ctrl+C" || pass "container gone after startup Ctrl+C"
+rm -f "$LOG.2" "$LOG.3"
+
 echo "--- launcher output (n8n lines trimmed) ---"; grep -v '^\S*\[n8n\]' "$LOG" | sed 's/\x1b\[[0-9;]*m//g'
 exit $FAILED
