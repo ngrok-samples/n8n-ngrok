@@ -24,7 +24,7 @@ The launcher:
 2. Starts n8n in Docker, bound to `localhost` only, with its webhook URL set to your ngrok URL.
 3. On a brand-new instance, keeps the public URL closed until you create the owner account at
    `http://localhost:5678`. Otherwise whoever reached the URL first could claim your instance.
-   It keeps checking every minute: if n8n is reset and loses its owner, the public URL closes again.
+   It keeps checking while it runs: if n8n is reset and loses its owner, the public URL closes again.
 4. Opens the tunnel on your account's permanent dev domain, so the URL stays the same across restarts.
 
 ### n8n installed with npm (2.x)?

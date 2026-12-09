@@ -5,7 +5,7 @@ set -u
 VOL="n8n-ngrok-smoke-$$"
 LOG="$(mktemp)"
 ENVF="$(mktemp)"; echo "GENERIC_TIMEZONE=Europe/Berlin" > "$ENVF"
-# Owner recheck and watchdog every 5s instead of every minute, so the reset test is quick.
+# Watchdog every 5s instead of every minute, so the test is quick.
 export N8N_NGROK_CHECK_MS=5000
 node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" --env-file "$ENVF" >"$LOG" 2>&1 &
 PID=$!
@@ -42,9 +42,12 @@ for i in $(seq 1 90); do grep -q "n8n is back" "$LOG" && break; sleep 1; done
 grep -q "Restarting it; the public URL stays up" "$LOG" && grep -q "n8n is back" "$LOG" && pass "n8n restarted after crash" || failt "no restart after crash"
 H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public URL works after restart" || failt "after restart /healthz -> $H"
 
-# 5. If n8n loses its owner while running, the public URL goes offline until a new owner exists
+# 5. If n8n loses its owner while running, the public URL goes offline until a new owner exists.
+# n8n 1.x only notices a reset after a restart (until then it refuses a new owner), so restart it:
+# kill it like a crash, and the launcher brings it back without an owner.
 docker exec n8n-ngrok n8n user-management:reset >/dev/null 2>&1
-for i in $(seq 1 30); do grep -q "no owner account anymore" "$LOG" && break; sleep 1; done
+docker kill n8n-ngrok >/dev/null
+for i in $(seq 1 90); do grep -q "no owner account anymore" "$LOG" && break; sleep 1; done
 grep -q "no owner account anymore" "$LOG" && pass "owner reset detected while running" || failt "owner reset not detected"
 CODE=$(curl -s -o /dev/null -w '%{http_code} %header{ngrok-error-code}' "$PUB/rest/settings")
 [[ "$CODE" == *ERR_NGROK_3200* ]] && pass "public URL offline after owner reset ($CODE)" || failt "public URL should be offline after reset, got $CODE"

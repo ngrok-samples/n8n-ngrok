@@ -45,9 +45,10 @@ export async function hasOwner(base: string): Promise<boolean> {
 /**
  * Keeps checking for an owner after the tunnel is open, in case n8n is reset while we run
  * (`n8n user-management:reset`, or its data folder wiped). Calls onLost when n8n says it has none;
- * a down or restarting n8n doesn't count.
+ * a down or restarting n8n doesn't count. n8n 1.x only notices a reset when it restarts (until then it
+ * still refuses a new owner), so checking often matters most right after a restart.
  */
-export function startOwnerWatch(base: string, onLost: () => Promise<void>, intervalMs = 60_000): () => void {
+export function startOwnerWatch(base: string, onLost: () => Promise<void>, intervalMs = 5_000): () => void {
   let busy = false;
   const timer = setInterval(async () => {
     if (busy) return;

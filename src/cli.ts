@@ -90,8 +90,13 @@ interface Session {
   gated?: boolean;
 }
 
-/** Check intervals for the tunnel watchdog and the owner recheck. Tests shorten them. */
+/** How often the watchdog checks the public URL. Tests shorten it. */
 const CHECK_MS = Number(process.env.N8N_NGROK_CHECK_MS) || 60_000;
+/**
+ * How often we recheck that n8n still has an owner. It's a request to the local n8n, so it's cheap,
+ * and it keeps the window short after an n8n restart that comes back without an owner.
+ */
+const OWNER_CHECK_MS = 5_000;
 
 /** A local port nothing listens on, for the probe tunnel. */
 function unusedPort(): Promise<number> {
@@ -177,7 +182,7 @@ async function goPublic(s: Session, local: string, shown: string): Promise<() =>
     } finally {
       s.gated = false;
     }
-  }, CHECK_MS);
+  }, OWNER_CHECK_MS);
   return () => { stopWatchdog(); stopOwnerWatch(); };
 }
 
