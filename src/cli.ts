@@ -10,7 +10,7 @@ import {
 import { fail, log, pipeWithPrefix, warn } from './log.js';
 import { hasOwner, startOwnerWatch, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
-import { closeAll, loadTrafficPolicy, openTunnel, type Listener } from './tunnel.js';
+import { closeAll, loadTrafficPolicy, openTunnel, resolveTrafficPolicy, type Listener } from './tunnel.js';
 import { writeCompose } from './compose.js';
 import { askHidden, saveAuthtoken } from './prompt.js';
 import { killNative, nativeN8nVersion, portInUse, runNative, stopNative } from './native.js';
@@ -34,7 +34,8 @@ Modes:
 Options:
   --domain <domain>          ngrok domain to use, remembered for next time (or set NGROK_DOMAIN).
                              Default: your account's free dev domain
-  --traffic-policy <file>    Attach an ngrok traffic policy (YAML or JSON), e.g. policies/webhooks-only.yml
+  --traffic-policy <policy>  Attach an ngrok traffic policy: a YAML or JSON file, or a built-in one:
+                             webhooks-only (keeps the editor off the internet)
   --authtoken <token>        ngrok authtoken (default: NGROK_AUTHTOKEN, then the ngrok CLI's config)
   --port <port>              n8n's local port (default: 5678)
   --host <host>              With --tunnel-only: where n8n runs (default: localhost)
@@ -390,7 +391,7 @@ function banner(url: string, local: string, hasPolicy: boolean) {
     '  Secure your instance (recommended):',
     '    1. Turn on two-factor login in n8n (Settings > Personal)',
     '    2. Add authentication to your Webhook and MCP trigger nodes',
-    hasPolicy ? '    3. Traffic policy attached ✓' : '    3. Attach a traffic policy: --traffic-policy policies/webhooks-only.yml',
+    hasPolicy ? '    3. Traffic policy attached ✓' : '    3. Attach a traffic policy: --traffic-policy webhooks-only',
     '    4. Keep n8n updated',
     '',
     ...(process.stdin.isTTY ? ['  Ctrl+C to stop', ''] : []),
@@ -473,7 +474,12 @@ async function main(): Promise<number> {
     return 1;
   }
   log(`Using authtoken from ${auth.source}`);
-  const trafficPolicy = args['traffic-policy'] ? loadTrafficPolicy(args['traffic-policy']) : undefined;
+  let trafficPolicy: string | undefined;
+  if (args['traffic-policy']) {
+    const policy = resolveTrafficPolicy(args['traffic-policy']);
+    trafficPolicy = loadTrafficPolicy(policy.file);
+    log(`Using traffic policy ${policy.builtin ? `${policy.builtin} (built in)` : policy.file}`);
+  }
   if (args['keep-awake']) keepAwake();
 
   const domain = resolveDomain();

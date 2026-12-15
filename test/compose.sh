@@ -41,9 +41,8 @@ docker run --rm --privileged --pid=host alpine kill -9 "$PID" >/dev/null 2>&1
 for i in $(seq 1 120); do [ "$(dc logs ngrok 2>/dev/null | grep -c 'Public URL:')" -ge 2 ] && break; sleep 1; done
 [ "$(dc logs ngrok | grep -c 'Public URL:')" -ge 2 ] && pass "tunnel container restarted itself" || { failt "tunnel container did not come back"; dc logs ngrok | tail -15; }
 H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public URL works after tunnel restart" || failt "after tunnel restart /healthz -> $H"
-# Traffic policy: uncomment the generated lines and attach policies/webhooks-only.yml
-cp "$REPO/policies/webhooks-only.yml" "$DIR/policy.yml"
-sed -i.bak -e 's|^    # volumes:|    volumes:|' -e 's|^    #   - ./policy.yml|      - ./policy.yml|' -e 's|^    # command:|    command:|' "$DIR/docker-compose.yml"
+# Traffic policy: uncomment the generated line that attaches the built-in webhooks-only policy
+sed -i.bak -e 's|^    # command:|    command:|' "$DIR/docker-compose.yml"
 dc up -d >/dev/null 2>&1
 for i in $(seq 1 120); do dc logs ngrok 2>/dev/null | grep -q "Traffic policy attached" && break; sleep 1; done
 dc logs ngrok | grep -q "Traffic policy attached" && pass "policy attached via the generated compose lines" || { failt "policy not attached"; dc logs ngrok | tail -10; }

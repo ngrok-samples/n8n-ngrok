@@ -49,6 +49,14 @@ try {
     const out = run(`npx --no-install n8n-ngrok --help`, app);
     if (!out.includes('--tunnel-only')) throw new Error(`got: ${out}`);
   });
+  check('built-in webhooks-only policy resolves inside the installed package', () => {
+    writeFileSync(join(app, 'policy.mjs'),
+      "const { resolveTrafficPolicy, loadTrafficPolicy } = await import('@ngrok/n8n/dist/tunnel.js');\n" +
+      "const r = resolveTrafficPolicy('webhooks-only');\n" +
+      "if (!r.file.includes('node_modules')) throw new Error('not the packaged copy: ' + r.file);\n" +
+      "if (!JSON.parse(loadTrafficPolicy(r.file)).on_http_request?.length) throw new Error('empty policy');\n");
+    run(`node policy.mjs`, app);
+  });
   check(`native ngrok module loads on ${process.platform}-${process.arch}`, () => {
     writeFileSync(join(app, 'load.mjs'), "const m = await import('@ngrok/ngrok'); if (typeof (m.forward ?? m.default?.forward) !== 'function') throw new Error('no forward()');\n");
     run(`node load.mjs`, app);

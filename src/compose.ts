@@ -33,10 +33,11 @@ services:
     environment:
       NGROK_AUTHTOKEN: \${NGROK_AUTHTOKEN}
       NGROK_DOMAIN: \${NGROK_DOMAIN}
-    # To attach a traffic policy (see policies/ in the n8n-ngrok repo), uncomment:
+    # To keep the editor off the internet with the built-in webhooks-only traffic policy, uncomment:
+    # command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678", "--traffic-policy", "webhooks-only"]
+    # For your own policy file instead, also mount it and pass its path:
     # volumes:
     #   - ./policy.yml:/policy.yml:ro
-    # command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678", "--traffic-policy", "/policy.yml"]
 
 volumes:
   n8n_data:

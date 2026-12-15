@@ -1,6 +1,8 @@
 // The ngrok side: open the endpoint and turn SDK errors into messages a user can act on.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import type * as NgrokModule from '@ngrok/ngrok';
 
@@ -22,6 +24,23 @@ export function loadSdk(): Ngrok {
       `  Reinstall without that setting.${process.platform === 'win32' ? ' On Windows, also install the Microsoft Visual C++ Redistributable.' : ''}\n` +
       `  (${(e as Error).message.split('\n')[0]})`);
   }
+}
+
+/** The example policies that ship with the package (policies/ next to dist/). */
+const BUILTIN_POLICIES = ['webhooks-only'];
+
+/**
+ * A policy file path, or the name of a built-in policy (`webhooks-only`). npx users don't have the
+ * repo's policies/ folder, so `--traffic-policy webhooks-only` uses the copy inside the package.
+ * A path ending in a built-in's file name (e.g. `policies/webhooks-only.yml`) falls back to it too.
+ */
+export function resolveTrafficPolicy(arg: string): { file: string; builtin?: string } {
+  if (existsSync(arg)) return { file: arg };
+  const name = basename(arg).replace(/\.ya?ml$/, '');
+  if (BUILTIN_POLICIES.includes(name)) {
+    return { file: fileURLToPath(new URL(`../policies/${name}.yml`, import.meta.url)), builtin: name };
+  }
+  throw new Error(`Traffic policy file not found: ${arg}. Built-in policies: ${BUILTIN_POLICIES.join(', ')}.`);
 }
 
 /** The SDK takes the policy as a JSON string; accept YAML or JSON files. */

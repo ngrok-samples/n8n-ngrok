@@ -1,6 +1,6 @@
 # Webhooks-only: keep the n8n editor off the internet, let everything external callers need through.
 #
-#   n8n-ngrok --traffic-policy policies/webhooks-only.yml
+#   npx @ngrok/n8n --traffic-policy webhooks-only
 #
 # Public (reaches n8n):
 #   /webhook/  /webhook-test/  /webhook-waiting/   triggers, "Listen for test event", resume links
