@@ -66,6 +66,9 @@ grep -q "Webhooks will fail while" "$LOG" && pass "exit message printed" || fail
 node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" >"$LOG.2" 2>&1 &
 PID2=$!
 for i in $(seq 1 90); do grep -q "Public URL:" "$LOG.2" && break; sleep 1; done
+# Pause n8n so a clean stop takes Docker's full 10s timeout; otherwise a fast-stopping n8n can be
+# gone before the second Ctrl+C, leaving nothing to cut short.
+docker pause n8n-ngrok >/dev/null
 kill -INT $PID2; sleep 0.5; kill -INT $PID2
 T0=$(date +%s); wait $PID2; RC=$?; T=$(( $(date +%s) - T0 ))
 [ "$RC" = 130 ] && [ "$T" -le 3 ] && pass "second Ctrl+C quits at once (exit $RC, ${T}s)" || failt "second Ctrl+C: exit $RC after ${T}s"
