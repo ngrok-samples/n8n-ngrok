@@ -86,5 +86,13 @@ STRIPPED=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG.3")
 docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container left running after startup Ctrl+C" || pass "container gone after startup Ctrl+C"
 rm -f "$LOG.2" "$LOG.3"
 
+# 9. A broken traffic policy is rejected up front, before n8n starts
+printf 'on_http_request:\n  - actions:\n      - type: not-a-real-action\n' > "$LOG.bad.yml"
+node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" --traffic-policy "$LOG.bad.yml" >"$LOG.4" 2>&1; RC=$?
+STRIPPED=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG.4")
+[ "$RC" != 0 ] && grep -q "ngrok rejected your traffic policy" <<<"$STRIPPED" && ! grep -q "Starting n8n" <<<"$STRIPPED" \
+  && pass "broken traffic policy rejected before n8n starts" || failt "broken policy: exit $RC: $(tail -3 <<<"$STRIPPED")"
+rm -f "$LOG.bad.yml" "$LOG.4"
+
 echo "--- launcher output (n8n lines trimmed) ---"; grep -v '^\S*\[n8n\]' "$LOG" | sed 's/\x1b\[[0-9;]*m//g'
 exit $FAILED

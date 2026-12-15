@@ -128,10 +128,13 @@ function onStopSignal(s: Session, shutdown: () => Promise<void>, force: () => vo
  * Open the tunnel just long enough to learn the public URL, then close it.
  * n8n needs the URL at startup, but nothing should be public until an owner exists, so the probe
  * points at a port where nothing listens, never at n8n: n8n may be running already, without an owner.
+ * It carries the traffic policy too, so ngrok rejects a broken policy now, before n8n starts.
  */
 async function learnPublicUrl(s: Session): Promise<string> {
   const addr = `127.0.0.1:${await unusedPort()}`;
-  const probe = await openTunnel({ addr, authtoken: s.auth.token, domain: s.domain, version: VERSION }, log);
+  const probe = await openTunnel({
+    addr, authtoken: s.auth.token, domain: s.domain, trafficPolicy: s.trafficPolicy, version: VERSION,
+  }, log);
   const url = probe.url()!;
   await probe.close();
   const state = readState();

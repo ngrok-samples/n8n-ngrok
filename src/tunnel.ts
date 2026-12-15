@@ -100,6 +100,11 @@ async function forwardOnce(o: ForwardOptions): Promise<Listener> {
 
 function explain(e: Error & { errorCode?: string }, domain?: string): string {
   const code = e.errorCode ?? /ERR_NGROK_\d+/.exec(e.message)?.[0];
+  // ngrok validates the traffic policy when the tunnel opens: 22xx for actions and expressions, 9026 for its structure.
+  if (code && (/^ERR_NGROK_22\d\d$/.test(code) || code === 'ERR_NGROK_9026')) {
+    const detail = e.message.split('\n')[0]!.replace(/^failed to start listener:\s*/, '').replace(/\s*error_code: \S+$/, '');
+    return `ngrok rejected your traffic policy: ${detail} (${code}). Check the file passed to --traffic-policy.`;
+  }
   switch (code) {
     case 'ERR_NGROK_4018':
     case 'ERR_NGROK_105':
