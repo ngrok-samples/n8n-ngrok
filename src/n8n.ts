@@ -69,23 +69,49 @@ export async function waitForOwner(base: string, isAlive: () => boolean): Promis
   }
 }
 
-/** Lowest patched release per major line for known unauthenticated critical bugs (Ni8mare, CVE-2026-21858). */
-const MIN_SAFE: Record<number, string> = { 1: '1.123.102', 2: '2.50.2', 3: '3.4.1' };
+/**
+ * The first release on each release line that fixes every known n8n security issue an attacker can
+ * use without logging in. Update this when n8n publishes a new one:
+ * https://github.com/n8n-io/n8n/security/advisories
+ *
+ * Last reviewed 2026-12-15. Current floor: the OAuth callback padding oracle (advisory published
+ * 2026-12-10), fixed in 2.50.9, 3.5.6 and 3.6.1, with no fix on 1.x. Earlier ones (Ni8mare,
+ * CVE-2026-21858; WebSocket descriptor exhaustion) are fixed at or below these.
+ */
+const FIXED = ['2.50.9', '3.5.6', '3.6.1'];
+
+const parse = (v: string) => v.split('.').slice(0, 3).map((n) => parseInt(n, 10) || 0) as [number, number, number];
 
 function cmp(a: string, b: string): number {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i]! - pb[i]!;
   return 0;
+}
+
+/** The release to update to, or undefined if this version has every fix in FIXED. */
+export function fixedVersionFor(version: string): string | undefined {
+  const [major, minor] = parse(version);
+  const lines = FIXED.filter((f) => parse(f)[0] === major).sort(cmp);
+  if (!lines.length) {
+    // An older major line with no fix gets the oldest fixed release; a newer major line is assumed fixed.
+    return major < parse(FIXED[0]!)[0] ? FIXED[0] : undefined;
+  }
+  const sameMinor = lines.find((f) => parse(f)[1] === minor);
+  if (sameMinor) return cmp(version, sameMinor) < 0 ? sameMinor : undefined;
+  // A minor line newer than every fix was released after the fix.
+  if (minor > parse(lines[lines.length - 1]!)[1]) return undefined;
+  // An older minor line: point to the first fixed release after it.
+  return lines.find((f) => parse(f)[1] > minor);
 }
 
 /** Returns a warning message, or undefined if the version is fine or unknown. Never blocks. */
 export function versionWarning(version: string | undefined): string | undefined {
   if (!version || !/^\d+\.\d+\.\d+/.test(version)) return undefined;
-  const major = Number(version.split('.')[0]);
-  const min = MIN_SAFE[major];
-  if (major < 1 || (min && cmp(version, min) < 0)) {
-    return `n8n ${version} has known security issues that need no login. Update to ${min ?? 'a current release'} or later.`;
-  }
-  return undefined;
+  const fix = fixedVersionFor(version);
+  if (!fix) return undefined;
+  const sameMajor = parse(fix)[0] === parse(version)[0];
+  return sameMajor
+    ? `n8n ${version} has known security issues that need no login. Update to ${fix} or later.`
+    : `n8n ${version} has known security issues that need no login, with no fix on n8n ${parse(version)[0]}.x. Move to n8n ${fix} or later.`;
 }
