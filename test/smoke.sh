@@ -51,9 +51,15 @@ for i in $(seq 1 90); do grep -q "no owner account anymore" "$LOG" && break; sle
 grep -q "no owner account anymore" "$LOG" && pass "owner reset detected while running" || failt "owner reset not detected"
 CODE=$(curl -s -o /dev/null -w '%{http_code} %header{ngrok-error-code}' "$PUB/rest/settings")
 [[ "$CODE" == *ERR_NGROK_3200* ]] && pass "public URL offline after owner reset ($CODE)" || failt "public URL should be offline after reset, got $CODE"
-curl -s -o /dev/null -X POST http://localhost:5678/rest/owner/setup -H 'content-type: application/json' \
-  -d '{"email":"owner2@example.com","firstName":"Smoke","lastName":"Test","password":"Smoke-Test-Passw0rd"}'
-for i in $(seq 1 30); do grep -q "public URL is back online" "$LOG" && break; sleep 1; done
+# n8n may still be restarting from the kill above (on 2.x the reset shows up before it): wait until it
+# asks for an owner, then create one, retrying until the launcher reopens the URL.
+for i in $(seq 1 120); do curl -s http://localhost:5678/rest/settings | grep -q '"showSetupOnFirstLoad":true' && break; sleep 1; done
+for i in $(seq 1 60); do
+  grep -q "public URL is back online" "$LOG" && break
+  curl -s -o /dev/null -X POST http://localhost:5678/rest/owner/setup -H 'content-type: application/json' \
+    -d '{"email":"owner2@example.com","firstName":"Smoke","lastName":"Test","password":"Smoke-Test-Passw0rd"}'
+  sleep 2
+done
 grep -q "public URL is back online" "$LOG" && pass "public URL back after new owner" || failt "public URL did not come back"
 H=$(curl -s -o /dev/null -w '%{http_code}' "$PUB/healthz"); [ "$H" = 200 ] && pass "public /healthz -> 200 after new owner" || failt "after new owner /healthz -> $H"
 
@@ -65,13 +71,15 @@ grep -q "Webhooks will fail while" "$LOG" && pass "exit message printed" || fail
 # 7. A second Ctrl+C quits right away and still removes the container
 node dist/cli.js --volume "$VOL" --n8n-version "${N8N_VERSION:-latest}" >"$LOG.2" 2>&1 &
 PID2=$!
-for i in $(seq 1 90); do grep -q "Public URL:" "$LOG.2" && break; sleep 1; done
+for i in $(seq 1 180); do grep -q "Public URL:" "$LOG.2" && break; sleep 1; done
+grep -q "Public URL:" "$LOG.2" || { failt "second run never opened the tunnel"; grep -v '\[n8n\]' "$LOG.2" | tail -10; }
 # Pause n8n so a clean stop takes Docker's full 10s timeout; otherwise a fast-stopping n8n can be
 # gone before the second Ctrl+C, leaving nothing to cut short.
 docker pause n8n-ngrok >/dev/null
 kill -INT $PID2; sleep 0.5; kill -INT $PID2
 T0=$(date +%s); wait $PID2; RC=$?; T=$(( $(date +%s) - T0 ))
-[ "$RC" = 130 ] && [ "$T" -le 3 ] && pass "second Ctrl+C quits at once (exit $RC, ${T}s)" || failt "second Ctrl+C: exit $RC after ${T}s"
+[ "$RC" = 130 ] && [ "$T" -le 3 ] && pass "second Ctrl+C quits at once (exit $RC, ${T}s)" \
+  || { failt "second Ctrl+C: exit $RC after ${T}s"; sed 's/\x1b\[[0-9;]*m//g' "$LOG.2" | grep -v '\[n8n\]' | tail -10; }
 for i in $(seq 1 15); do docker inspect n8n-ngrok >/dev/null 2>&1 || break; sleep 1; done
 docker inspect n8n-ngrok >/dev/null 2>&1 && failt "container left running after force quit" || pass "container gone after force quit"
 
