@@ -32,6 +32,14 @@ W=$(curl -s "$PUB/webhook/nope" | head -c 40); [[ "$W" == *404* ]] && pass "publ
 grep -q "Secure your instance" "$LOG" && pass "security checklist printed" || failt "no checklist"
 
 docker inspect -f '{{json .Config.Env}}' n8n-ngrok | grep -q 'GENERIC_TIMEZONE=Europe/Berlin' && pass "--env-file passed to n8n" || failt "--env-file not applied"
+# WEBHOOK_URL only for n8n older than 2.30 (newer n8n logs a deprecation notice for it).
+ENVJ=$(docker inspect -f '{{json .Config.Env}}' n8n-ngrok); V=$(docker exec n8n-ngrok n8n --version 2>/dev/null | tail -1)
+if [ "$(printf '%s\n2.30.0\n' "$V" | sort -V | head -1)" = "$V" ] && [ "$V" != 2.30.0 ]; then
+  [[ "$ENVJ" == *'"WEBHOOK_URL='* ]] && pass "n8n $V gets WEBHOOK_URL" || failt "n8n $V is missing WEBHOOK_URL"
+else
+  [[ "$ENVJ" != *'"WEBHOOK_URL='* ]] && pass "n8n $V gets only N8N_WEBHOOK_URL" || failt "n8n $V got WEBHOOK_URL"
+  grep -q "WEBHOOK_URL -> Use N8N_WEBHOOK_URL" "$LOG" && failt "n8n logged the WEBHOOK_URL deprecation" || pass "no WEBHOOK_URL deprecation notice"
+fi
 
 # 3. Duplicate run is refused
 node dist/cli.js >/dev/null 2>"$LOG.dup"; grep -q "already running" "$LOG.dup" && pass "second run refused" || failt "second run not refused: $(cat $LOG.dup)"; rm -f "$LOG.dup"

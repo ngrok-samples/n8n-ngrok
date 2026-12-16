@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // n8n-ngrok: one command to run n8n with a public ngrok URL for webhooks.
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { resolveAuthtoken, readState, writeState, type Authtoken } from './config.js';
 import {
@@ -8,7 +9,7 @@ import {
   stopContainer,
 } from './docker.js';
 import { fail, log, pipeWithPrefix, warn } from './log.js';
-import { hasOwner, startOwnerWatch, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
+import { hasOwner, needsLegacyWebhookUrl, startOwnerWatch, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, resolveTrafficPolicy, type Listener } from './tunnel.js';
 import { writeCompose } from './compose.js';
@@ -248,11 +249,16 @@ async function runManaged(s: Session, port: number): Promise<number> {
     fail(`Port ${port} is already in use. Is n8n already running? Attach to it with --tunnel-only, or pick another --port.`);
     return 1;
   }
-  const vWarn = versionWarning(version);
+  const howToUpdate = runtime === 'native' ? 'Run: npm install -g n8n@latest'
+    : args['n8n-version'] === 'latest' ? `Run: docker pull ${image}`
+    : 'Pass a newer --n8n-version.';
+  const vWarn = versionWarning(version, howToUpdate);
   if (vWarn) warn(vWarn);
 
   const url = await learnPublicUrl(s);
-  const env = { N8N_WEBHOOK_URL: `${url}/`, WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' };
+  const env: Record<string, string> = { N8N_WEBHOOK_URL: `${url}/`, N8N_PROXY_HOPS: '1' };
+  // Older n8n only reads WEBHOOK_URL; newer n8n logs a deprecation notice for it, so only set it when needed.
+  if (needsLegacyWebhookUrl(version)) env.WEBHOOK_URL = `${url}/`;
   let child: ChildProcess | undefined;
   const start = () => {
     child = runtime === 'docker'
@@ -496,7 +502,7 @@ async function main(): Promise<number> {
     fail('Then run with NGROK_AUTHTOKEN=<token>, or `ngrok config add-authtoken <token>` once.');
     return 1;
   }
-  log(`Using authtoken from ${auth.source}`);
+  log(`Using authtoken from ${auth.source.replace(homedir(), '~')}`);
   let trafficPolicy: string | undefined;
   if (args['traffic-policy']) {
     const policy = resolveTrafficPolicy(args['traffic-policy']);

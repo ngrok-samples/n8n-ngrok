@@ -105,13 +105,22 @@ export function fixedVersionFor(version: string): string | undefined {
   return lines.find((f) => parse(f)[1] > minor);
 }
 
-/** Returns a warning message, or undefined if the version is fine or unknown. Never blocks. */
-export function versionWarning(version: string | undefined): string | undefined {
+/** n8n before 2.30 only reads WEBHOOK_URL; later versions read N8N_WEBHOOK_URL and warn that WEBHOOK_URL is deprecated. */
+export function needsLegacyWebhookUrl(version: string | undefined): boolean {
+  return !version || !/^\d+\.\d+\.\d+/.test(version) || cmp(version, '2.30.0') < 0;
+}
+
+/**
+ * Returns a warning message, or undefined if the version is fine or unknown. Never blocks.
+ * howToUpdate, when given, is appended: the exact command for how this n8n was installed.
+ */
+export function versionWarning(version: string | undefined, howToUpdate?: string): string | undefined {
   if (!version || !/^\d+\.\d+\.\d+/.test(version)) return undefined;
   const fix = fixedVersionFor(version);
   if (!fix) return undefined;
   const sameMajor = parse(fix)[0] === parse(version)[0];
-  return sameMajor
+  const msg = sameMajor
     ? `n8n ${version} has known security issues that need no login. Update to ${fix} or later.`
     : `n8n ${version} has known security issues that need no login, with no fix on n8n ${parse(version)[0]}.x. Move to n8n ${fix} or later.`;
+  return howToUpdate ? `${msg} ${howToUpdate}` : msg;
 }
