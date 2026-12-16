@@ -81,6 +81,7 @@ Starts n8n in Docker with its webhook URL set to your ngrok URL, then opens the 
 - Pass other n8n settings (timezone, Postgres, encryption key) with `--env-file`.
 - Workflows can reach services on your machine (such as Ollama) at `host.docker.internal`.
 - If n8n crashes, the launcher restarts it and keeps the public URL up.
+- n8n's own logs are hidden, and its last lines are shown if it fails. Pass `--verbose` to see them all.
 
 ### Native (n8n installed with npm)
 
@@ -229,6 +230,7 @@ n8n-ngrok compose [--dir <folder>]
 | `--volume <name>` | Docker mode: the Docker volume for n8n's data. | `n8n-ngrok-data` |
 | `--env-file <file>` | Docker and native modes: extra n8n settings (timezone, database, ...). | none |
 | `--keep-awake` | macOS: stop the Mac from idle-sleeping while running. Closing the lid still sleeps it. | off |
+| `--verbose` | Docker and native modes: show n8n's own logs. Hidden by default; the last lines are shown if n8n fails. | off |
 
 **Tunnel-only**
 

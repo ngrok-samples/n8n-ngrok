@@ -32,6 +32,10 @@ export function imageVersion(image: string): string | undefined {
   return label(docker(['image', 'inspect', image, '--format', '{{index .Config.Labels "org.opencontainers.image.version"}}']));
 }
 
+export function imageOnDisk(image: string): boolean {
+  return Boolean(docker(['image', 'inspect', image, '--format', '{{.Id}}']));
+}
+
 /** The running container publishing a host port, if any (for --tunnel-only against a Docker n8n). */
 export function containerOnPort(port: number): string | undefined {
   return docker(['ps', '--filter', `publish=${port}`, '--format', '{{.Names}}'])?.split('\n')[0] || undefined;

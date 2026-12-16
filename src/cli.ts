@@ -5,10 +5,10 @@ import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { resolveAuthtoken, readState, writeState, type Authtoken } from './config.js';
 import {
-  containerEnv, containerOnPort, containerRunning, containerVersion, dockerAvailable, imageVersion, killContainer, runN8n,
+  containerEnv, containerOnPort, containerRunning, containerVersion, dockerAvailable, imageOnDisk, imageVersion, killContainer, runN8n,
   stopContainer,
 } from './docker.js';
-import { fail, log, pipeWithPrefix, warn } from './log.js';
+import { fail, log, N8nOutput, warn } from './log.js';
 import { hasOwner, needsLegacyWebhookUrl, startOwnerWatch, versionWarning, waitForOwner, waitUntilReady } from './n8n.js';
 import { keepAwake, startWatchdog } from './supervise.js';
 import { closeAll, loadTrafficPolicy, openTunnel, resolveTrafficPolicy, type Listener } from './tunnel.js';
@@ -46,6 +46,7 @@ Options:
   --n8n-version <tag>        n8n image tag (default: latest; uses the image on disk if present)
   --env-file <file>          Extra n8n settings to pass to the container (timezone, database, ...)
   --keep-awake               macOS: stop the Mac from idle-sleeping while running
+  --verbose                  Show n8n's own logs (hidden by default, and shown if n8n fails)
   --wait <seconds>           With --tunnel-only: how long to wait for n8n to come up (default: 10)
   --n8n-configured           With --tunnel-only: n8n already has the ngrok URL set; skip the hint
   --local-url <url>          With --tunnel-only: the editor address to show users, if different from
@@ -72,6 +73,7 @@ const { values: args, positionals } = parseArgs({
     runtime: { type: 'string', default: 'docker' },
     'env-file': { type: 'string' },
     'keep-awake': { type: 'boolean' },
+    verbose: { type: 'boolean' },
     wait: { type: 'string' },
     'n8n-configured': { type: 'boolean' },
     'local-url': { type: 'string' },
@@ -260,12 +262,13 @@ async function runManaged(s: Session, port: number): Promise<number> {
   // Older n8n only reads WEBHOOK_URL; newer n8n logs a deprecation notice for it, so only set it when needed.
   if (needsLegacyWebhookUrl(version)) env.WEBHOOK_URL = `${url}/`;
   let child: ChildProcess | undefined;
+  const n8nOut = new N8nOutput(Boolean(args.verbose));
   const start = () => {
     child = runtime === 'docker'
       ? runN8n({ image, container: CONTAINER, volume: args.volume!, port, envFile: args['env-file'], env })
       : runNative({ port, envFile: args['env-file'], env });
-    pipeWithPrefix(child.stdout!);
-    pipeWithPrefix(child.stderr!);
+    n8nOut.pipe(child.stdout!);
+    n8nOut.pipe(child.stderr!);
     const c = child;
     const state = { alive: true, exited: new Promise<number>((r) => c.on('exit', (code) => { state.alive = false; r(code ?? 1); })) };
     return state;
@@ -279,7 +282,8 @@ async function runManaged(s: Session, port: number): Promise<number> {
     else if (child) killNative(child);
   };
 
-  log(runtime === 'docker' ? `Starting n8n (${image})` : `Starting n8n ${version} (native, data in your ~/.n8n)`);
+  if (runtime === 'docker' && !imageOnDisk(image)) log(`Downloading ${image} (first run only, this can take a few minutes)...`);
+  log(runtime === 'docker' ? `Starting n8n (${image})...` : `Starting n8n ${version} (native, data in your ~/.n8n)...`);
   let n8n = start();
   let stopWatchdog = () => {};
   const shutdown = async () => {
@@ -295,12 +299,13 @@ async function runManaged(s: Session, port: number): Promise<number> {
 
   try {
     await waitUntilReady(local, () => n8n.alive);
+    log(`n8n is running at ${local}.`);
     await ownerGate(local, () => n8n.alive);
     stopWatchdog = await goPublic(s, local, local);
   } catch (e) {
     // Ctrl+C during startup stops n8n, which ends up here: that's a normal stop, not an error.
     const stoppedByUser = s.stopping;
-    if (!stoppedByUser) fail((e as Error).message);
+    if (!stoppedByUser) { n8nOut.showRecent('n8n did not start.'); fail((e as Error).message); }
     await shutdown();
     await n8n.exited;
     if (stoppedByUser) { log('Stopped.'); return 0; }
@@ -316,8 +321,9 @@ async function runManaged(s: Session, port: number): Promise<number> {
     const now = Date.now();
     crashes.push(now);
     while (crashes.length && now - crashes[0]! > 10 * 60_000) crashes.shift();
+    n8nOut.showRecent(`n8n exited (code ${code}).`);
     if (crashes.length > 5) {
-      fail(`n8n keeps exiting (code ${code}); giving up. Check the [n8n] logs above.`);
+      fail(`n8n keeps exiting (code ${code}); giving up. Rerun with --verbose to see all of n8n's logs.`);
       await shutdown();
       return code || 1;
     }
