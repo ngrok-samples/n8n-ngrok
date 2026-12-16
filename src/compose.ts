@@ -34,8 +34,8 @@ services:
       NGROK_AUTHTOKEN: \${NGROK_AUTHTOKEN}
       NGROK_DOMAIN: \${NGROK_DOMAIN}
     # To keep the editor off the internet with the built-in webhooks-only traffic policy, uncomment:
-    # command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678", "--traffic-policy", "webhooks-only"]
-    # For your own policy file instead, also mount it and pass its path:
+    # command: ["--traffic-policy", "webhooks-only"]
+    # For your own policy file instead, mount it and pass its path ("--traffic-policy", "/policy.yml"):
     # volumes:
     #   - ./policy.yml:/policy.yml:ro
 

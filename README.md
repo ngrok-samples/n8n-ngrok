@@ -150,12 +150,14 @@ services:
     environment:
       NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
       NGROK_DOMAIN: ${NGROK_DOMAIN}
-    command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678"]
 ```
 
 Put `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` in your `.env`. Find your dev domain under Domains in the
-[ngrok dashboard](https://dashboard.ngrok.com/domains). Then run `docker compose up -d`. To attach a
-traffic policy, add `"--traffic-policy", "webhooks-only"` to the end of `command`.
+[ngrok dashboard](https://dashboard.ngrok.com/domains). Then run `docker compose up -d`.
+
+The image opens a tunnel to the service named `n8n`. If yours has another name, add
+`command: ["--host", "<service name>"]`. To attach a traffic policy, add
+`command: ["--traffic-policy", "webhooks-only"]`.
 
 ## Connect accounts (Google, Slack, Microsoft, ...)
 
@@ -236,6 +238,9 @@ n8n-ngrok compose [--dir <folder>]
 | `--wait <seconds>` | How long to wait for n8n to come up. | `10` |
 | `--n8n-configured` | n8n already has the ngrok URL set; don't print the settings. | off |
 | `--local-url <url>` | The editor address to show, if it differs from `--host`/`--port`. | `http://<host>:<port>` |
+
+In the `ghcr.io/ngrok-samples/n8n-ngrok` image, the defaults are `--tunnel-only --host n8n --wait 600
+--n8n-configured --local-url http://localhost:<port>`, so a Compose file only passes the flags it changes.
 
 **Compose**
 

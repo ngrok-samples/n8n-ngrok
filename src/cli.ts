@@ -49,6 +49,9 @@ Options:
   --n8n-configured           With --tunnel-only: n8n already has the ngrok URL set; skip the hint
   --local-url <url>          With --tunnel-only: the editor address to show users, if different from
                              --host/--port (e.g. http://localhost:5678 when n8n runs in Docker)
+
+In the ghcr.io/ngrok-samples/n8n-ngrok image, the defaults are --tunnel-only --host n8n --wait 600
+--n8n-configured --local-url http://localhost:<port>.
   --dir <folder>             With compose: where to write the files (default: current folder)
   -h, --help                 Show this help
   -v, --version              Show version
@@ -62,13 +65,13 @@ const { values: args, positionals } = parseArgs({
     'traffic-policy': { type: 'string' },
     authtoken: { type: 'string' },
     port: { type: 'string', default: '5678' },
-    host: { type: 'string', default: 'localhost' },
+    host: { type: 'string' },
     volume: { type: 'string', default: 'n8n-ngrok-data' },
     'n8n-version': { type: 'string', default: 'latest' },
     runtime: { type: 'string', default: 'docker' },
     'env-file': { type: 'string' },
     'keep-awake': { type: 'boolean' },
-    wait: { type: 'string', default: '10' },
+    wait: { type: 'string' },
     'n8n-configured': { type: 'boolean' },
     'local-url': { type: 'string' },
     dir: { type: 'string', default: '.' },
@@ -76,6 +79,21 @@ const { values: args, positionals } = parseArgs({
     version: { type: 'boolean', short: 'v' },
   },
 });
+
+// The published image is the tunnel container for Docker Compose. The only mode that works there is tunnel-only,
+// next to an n8n service that Compose already gives the ngrok URL. Default to that, so a Compose file needs no
+// `command:` at all, and one that adds a flag (such as --traffic-policy) doesn't have to repeat the rest.
+// Flags passed explicitly still win.
+const IN_IMAGE = process.env.N8N_NGROK_CONTAINER === '1';
+if (IN_IMAGE) {
+  args['tunnel-only'] ??= true;
+  args.host ??= 'n8n';
+  args.wait ??= '600';
+  args['n8n-configured'] ??= true;
+  args['local-url'] ??= `http://localhost:${args.port}`;
+}
+args.host ??= 'localhost';
+args.wait ??= '10';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -331,7 +349,9 @@ async function runTunnelOnly(s: Session, host: string, port: number): Promise<nu
   const env = container ? containerEnv(container) : undefined;
   const configured = env && (env.N8N_WEBHOOK_URL ?? env.WEBHOOK_URL)?.replace(/\/$/, '');
   if (args['n8n-configured']) {
-    // e.g. the Compose setup, which sets the URL itself; we can't inspect n8n from inside a container.
+    // e.g. the Compose setup, which sets the URL itself. n8n doesn't expose its webhook URL without a login, and
+    // we can't inspect its container from inside ours, so just say what it needs.
+    log(`n8n needs N8N_WEBHOOK_URL=${url}/ in its environment. The Compose setup sets it.`);
   } else if (configured === url) {
     log(`n8n (container ${container}) is already using ${url}.`);
   } else {
