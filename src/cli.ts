@@ -134,7 +134,7 @@ function unusedPort(): Promise<number> {
 function onStopSignal(s: Session, shutdown: () => Promise<void>, force: () => void = () => {}) {
   const handler = () => {
     if (!s.stopping) { void shutdown(); return; }
-    warn('Stopping now, without waiting for n8n to shut down cleanly.');
+    warn('Stopping now.');
     force();
     process.exit(130);
   };
