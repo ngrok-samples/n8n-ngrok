@@ -29,7 +29,7 @@ services:
 volumes:
   my_n8n_data:
 YML
-awk '/\*\*Already have n8n in Compose\?\*\*/{f=1} f&&/^```yaml/{g=1;next} g&&/^```/{exit} g' "$REPO/README.md" > "$DIR/snippet.yml"
+awk '/^### Already have n8n in Compose\?/{f=1} f&&/^```yaml/{g=1;next} g&&/^```/{exit} g' "$REPO/README.md" > "$DIR/snippet.yml"
 [ -s "$DIR/snippet.yml" ] && pass "snippet extracted from README" || { failt "couldn't find the README snippet"; exit 1; }
 node -e '
 const { parse, stringify } = require(process.argv[1] + "/node_modules/yaml");

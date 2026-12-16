@@ -2,114 +2,118 @@
 
 [![npm](https://img.shields.io/npm/v/@ngrok/n8n)](https://www.npmjs.com/package/@ngrok/n8n)
 
-One command to run [n8n](https://n8n.io) with a public [ngrok](https://ngrok.com) URL, so webhooks from
-Telegram, Stripe, Slack, GitHub and others reach your self-hosted n8n. It replaces n8n's discontinued
-`n8n start --tunnel`.
+Run self-hosted [n8n](https://n8n.io) with a public [ngrok](https://ngrok.com) URL, so webhooks from
+Telegram, Stripe, Slack, GitHub and others reach it. It replaces n8n's discontinued `n8n start --tunnel`.
 
 Not an official n8n project.
-
-## Quick start
-
-Needs Docker, Node.js 20+, and a free [ngrok account](https://dashboard.ngrok.com/signup).
 
 ```sh
 npx @ngrok/n8n
 ```
 
-On the first run it asks for your ngrok authtoken and saves it, unless you already use the ngrok CLI.
-To install the `n8n-ngrok` command instead, run `npm install -g @ngrok/n8n`.
+## Contents
 
-The launcher:
+- [Requirements](#requirements)
+- [Install](#install)
+- [Choose a mode](#choose-a-mode)
+- [Modes](#modes)
+- [Connect accounts (Google, Slack, Microsoft, ...)](#connect-accounts-google-slack-microsoft-)
+- [Secure your instance](#secure-your-instance)
+- [CLI reference](#cli-reference)
+- [How it works](#how-it-works)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
-1. Finds your ngrok authtoken (`--authtoken`, `NGROK_AUTHTOKEN`, or the ngrok CLI's config).
-2. Starts n8n in Docker, bound to `localhost` only, with its webhook URL set to your ngrok URL.
-3. On a brand-new instance, keeps the public URL closed until you create the owner account at
-   `http://localhost:5678`. Otherwise whoever reached the URL first could claim your instance.
-   It keeps checking while it runs: if n8n is reset and loses its owner, the public URL closes again.
-4. Opens the tunnel on your account's permanent dev domain, so the URL stays the same across restarts.
+## Requirements
 
-### n8n installed with npm (2.x)?
+- Node.js 20 or newer.
+- A free [ngrok account](https://dashboard.ngrok.com/signup).
+- Docker, except in [native](#native-n8n-installed-with-npm) and [tunnel-only](#tunnel-only-n8n-already-running) modes.
 
-n8n 3.x is only published as a Docker image, but if you run n8n 2.x from npm, use it directly:
+## Install
+
+Run it without installing:
 
 ```sh
+npx @ngrok/n8n
+```
+
+Or install the `n8n-ngrok` command:
+
+```sh
+npm install -g @ngrok/n8n
+n8n-ngrok
+```
+
+On the first run it asks for your [ngrok authtoken](https://dashboard.ngrok.com/get-started/your-authtoken)
+and saves it to the ngrok CLI's config file. If you already use the ngrok CLI, it finds your token there.
+
+## Choose a mode
+
+| Mode | Command | Needs Docker | Use it when |
+|---|---|---|---|
+| [Docker](#docker-default) (default) | `npx @ngrok/n8n` | Yes | You want n8n running in one command. Works with n8n 1.x, 2.x and 3.x. |
+| [Native](#native-n8n-installed-with-npm) | `npx @ngrok/n8n --runtime native` | No | You installed n8n 2.x with npm (`npm install -g n8n`). |
+| [Tunnel-only](#tunnel-only-n8n-already-running) | `npx @ngrok/n8n --tunnel-only` | No | n8n is already running: Docker Compose, Kubernetes, another machine. |
+| [Compose](#compose-always-on) | `npx @ngrok/n8n compose` | Yes | n8n should stay online on a home server, Raspberry Pi or VPS. |
+
+The first three run in your terminal until you press Ctrl+C. Webhooks fail while they're stopped. For
+anything that must keep receiving webhooks, use Compose.
+
+Every mode uses your ngrok account's free dev domain unless you pass `--domain`. That URL never changes,
+so webhooks you register with GitHub, Stripe and others keep working across restarts.
+
+## Modes
+
+### Docker (default)
+
+```sh
+npx @ngrok/n8n
+```
+
+Starts n8n in Docker with its webhook URL set to your ngrok URL, then opens the tunnel. n8n listens on
+`localhost:5678` only, so other machines on your network can't reach it directly.
+
+- Your data lives in the Docker volume `n8n-ngrok-data` and survives restarts. Use `--volume` to reuse
+  an existing n8n volume.
+- It uses the n8n image already on your machine, and only downloads `latest` when there's none. Pin a
+  version with `--n8n-version 2.50.12`.
+- Pass other n8n settings (timezone, Postgres, encryption key) with `--env-file`.
+- Workflows can reach services on your machine (such as Ollama) at `host.docker.internal`.
+- If n8n crashes, the launcher restarts it and keeps the public URL up.
+
+### Native (n8n installed with npm)
+
+```sh
+npm install -g n8n@2   # if you haven't already
 npx @ngrok/n8n --runtime native
 ```
 
-It runs `n8n start` from your PATH with your usual `~/.n8n` data, bound to `localhost`, with the public
-URL set. Everything else (owner check, banner, crash restart, Ctrl+C) works the same.
+Runs `n8n start` from your PATH with your usual `~/.n8n` data, listening on `localhost` only, with the
+public URL set. Everything else works the same as Docker mode. n8n 3.x is only published as a Docker
+image, so native mode covers n8n 2.x.
 
-### Already running n8n?
-
-Attach a tunnel to it instead:
-
-```sh
-npx @ngrok/n8n --tunnel-only            # n8n on localhost:5678
-npx @ngrok/n8n --tunnel-only --port 8080 --host 192.168.1.20
-```
-
-It prints the lines to add to n8n's environment (`N8N_WEBHOOK_URL`, `WEBHOOK_URL`, `N8N_PROXY_HOPS`).
-n8n reads its public URL only at startup, so restart it once. Your ngrok URL is permanent, so it's a
-one-time change. If n8n runs in Docker on the same machine, the launcher checks the setting for you.
-
-Every webhook lives under the same URL: `https://<your-domain>/webhook/<path>`. Add integrations as new
-workflows; there's no need to run the launcher twice.
-
-### Connecting accounts (Google, Slack, Microsoft, ...)
-
-Many n8n nodes connect to your accounts with a "Sign in with ..." button (OAuth). The provider sends
-your browser back to n8n's **public URL**, and n8n only accepts it if you're logged in to n8n there.
-So when connecting an account, **open the editor at your public URL**, not `localhost`. From
-`localhost`, the sign-in ends with "Error: Unauthorized".
-
-In the provider's developer console, use the **OAuth Redirect URL** that n8n shows on the credential
-screen. On ngrok's free plan you'll see ngrok's browser warning page during the sign-in; click through.
-Once connected, n8n refreshes the tokens itself, so you only need the public editor while connecting.
-
-For Google Sheets, enable both the **Google Sheets API** and the **Google Drive API** in your Google
-Cloud project.
-
-### Choosing your domain
-
-By default you get your ngrok account's free dev domain, which never changes. To use your own:
+### Tunnel-only (n8n already running)
 
 ```sh
-npx @ngrok/n8n --domain hooks.example.com
+npx @ngrok/n8n --tunnel-only                                 # n8n on localhost:5678
+npx @ngrok/n8n --tunnel-only --host 192.168.1.20 --port 8080 # n8n somewhere else
 ```
 
-Picking a name on ngrok's domain (e.g. `my-n8n.ngrok.app`) or using your own domain (e.g.
-`hooks.example.com`, set up under Domains in the ngrok dashboard) needs a paid ngrok plan. The domain is
-remembered for next time; you can also set `NGROK_DOMAIN`. To go back to your free dev domain, pass it
-with `--domain` (it's under Domains in the [ngrok dashboard](https://dashboard.ngrok.com/domains)). If
-your URL ever changes, the launcher warns you, because webhooks registered with the old URL (e.g. on
-GitHub or Stripe) need updating by hand.
+Opens a tunnel to an n8n you already run, without starting or changing it. n8n needs to know its public
+URL, so the launcher prints the settings to add to n8n's environment:
 
-## Secure your instance
+```sh
+N8N_WEBHOOK_URL=https://<your-domain>/
+WEBHOOK_URL=https://<your-domain>/
+N8N_PROXY_HOPS=1
+```
 
-Like the old `--tunnel`, the whole instance is reachable at your URL, behind n8n's login. We strongly
-recommend:
+Add them (in your `docker-compose.yml`, `.env` or service file) and restart n8n once. Your URL is
+permanent, so it's a one-time change. If n8n runs in Docker on the same machine, the launcher reads its
+settings and tells you whether they're already right.
 
-1. Turning on two-factor login in n8n.
-2. Adding authentication to Webhook and MCP trigger nodes.
-3. Attaching a traffic policy, e.g. keep the editor off the internet entirely with the built-in one:
-   `npx @ngrok/n8n --traffic-policy webhooks-only`. Connect your accounts first (see above), since
-   that needs the public editor. See [policies/](policies/) for what it allows, or pass your own
-   file. On ngrok's free plan, traffic policies spend your account credit.
-4. Keeping n8n updated. The launcher warns you when your n8n version has known security issues that
-   need no login.
-
-## Staying online
-
-- If n8n crashes, the launcher restarts it and keeps the public URL up.
-- A watchdog reconnects the tunnel if it dies silently.
-- `--keep-awake` (macOS) stops the Mac idle-sleeping while running. Closing the lid still sleeps it.
-
-Webhooks fail while the launcher is stopped. Stripe and Telegram retry for a while; Slack and Twilio
-mostly don't. For anything beyond development, use the always-on setup below.
-
-## Always-on with Docker Compose
-
-On a machine that stays on (home server, Raspberry Pi, VPS):
+### Compose (always-on)
 
 ```sh
 npx @ngrok/n8n compose --dir ~/n8n
@@ -118,12 +122,17 @@ docker compose up -d
 docker compose logs -f ngrok    # first run: create your n8n owner at http://localhost:5678
 ```
 
-`compose` writes a `docker-compose.yml` and a private `.env` (your authtoken and domain). It runs n8n plus
-the `ghcr.io/ngrok-samples/n8n-ngrok` container in tunnel-only mode, both with `restart: unless-stopped`, so they come back after
-crashes and reboots. To attach the `webhooks-only` traffic policy, uncomment the line in the generated
-file. Don't run the plain launcher with the same domain at the same time; they'd compete for it.
+Writes a `docker-compose.yml` and a private `.env` holding your authtoken and domain. They run n8n plus
+the `ghcr.io/ngrok-samples/n8n-ngrok` tunnel container, both with `restart: unless-stopped`, so they come
+back after crashes and reboots. To attach the [`webhooks-only` traffic policy](#secure-your-instance),
+uncomment the line marked in the file.
 
-**Already have n8n in Compose?** Add the tunnel as a service and point it at your n8n service:
+Don't run another mode with the same domain at the same time. ngrok gives a domain to one agent at a
+time, and the second one fails with "already serving".
+
+### Already have n8n in Compose?
+
+Add the tunnel as a service next to your n8n service:
 
 ```yaml
 services:
@@ -144,13 +153,152 @@ services:
     command: ["--tunnel-only", "--host", "n8n", "--wait", "600", "--n8n-configured", "--local-url", "http://localhost:5678"]
 ```
 
-Put `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` in your `.env`. Your dev domain is under Domains in the
-[ngrok dashboard](https://dashboard.ngrok.com/domains). Then `docker compose up -d`.
+Put `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` in your `.env`. Find your dev domain under Domains in the
+[ngrok dashboard](https://dashboard.ngrok.com/domains). Then run `docker compose up -d`. To attach a
+traffic policy, add `"--traffic-policy", "webhooks-only"` to the end of `command`.
 
-## Options
+## Connect accounts (Google, Slack, Microsoft, ...)
 
-Run `npx @ngrok/n8n --help`. Highlights: `--tunnel-only`, `--traffic-policy <file or name>`, `--domain`,
-`--env-file <file>` (extra n8n settings such as timezone or database), `--volume`, `--n8n-version`.
+Many n8n nodes connect to your accounts with a "Sign in with ..." button (OAuth). The provider sends
+your browser back to n8n's public URL, and n8n only accepts it if you're logged in to n8n there.
+
+- **Open the editor at your public URL** when you connect an account, not at `localhost`. From
+  `localhost`, the sign-in ends with "Error: Unauthorized".
+- In the provider's developer console, use the **OAuth Redirect URL** that n8n shows on the credential
+  screen.
+- On ngrok's free plan you'll see ngrok's browser warning page during sign-in. Click through.
+- For Google Sheets, enable both the **Google Sheets API** and the **Google Drive API** in your Google
+  Cloud project.
+
+Once an account is connected, n8n refreshes its tokens itself. You only need the public editor while
+connecting.
+
+## Secure your instance
+
+Like the old `--tunnel`, your whole instance is reachable at your public URL, behind n8n's login. We
+strongly recommend:
+
+1. **Turn on two-factor login** in n8n (Settings > Personal).
+2. **Add authentication to your Webhook and MCP trigger nodes**, so only the callers you expect can
+   trigger them.
+3. **Keep the editor off the internet** with the built-in traffic policy:
+
+   ```sh
+   npx @ngrok/n8n --traffic-policy webhooks-only
+   ```
+
+   Webhooks, forms, MCP and chat stay public, and the editor and API are blocked. Connect your accounts
+   first (see above), since that needs the public editor. See [policies/](policies/) for exactly what it
+   allows, or pass your own YAML or JSON file instead. On ngrok's free plan, traffic policies spend your
+   account credit.
+4. **Keep n8n updated.** The launcher warns you when your n8n version has known security issues that
+   need no login.
+
+## CLI reference
+
+```
+n8n-ngrok [options]
+n8n-ngrok compose [--dir <folder>]
+```
+
+**Mode**
+
+| Flag | Description | Default |
+|---|---|---|
+| (none) | Docker mode: start n8n in Docker, then open the tunnel. | |
+| `--runtime <docker\|native>` | `native` runs the n8n on your PATH instead of Docker. | `docker` |
+| `--tunnel-only` | Don't start n8n. Open a tunnel to an n8n that's already running. | |
+| `compose` | Write an always-on `docker-compose.yml` and `.env`. | |
+
+**ngrok**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--authtoken <token>` | Your ngrok authtoken. | `NGROK_AUTHTOKEN`, then the ngrok CLI's config |
+| `--domain <domain>` | The domain to use. Remembered for next time. Custom domains need a paid plan. | `NGROK_DOMAIN`, then your last `--domain`, then your free dev domain |
+| `--traffic-policy <policy>` | A traffic policy file (YAML or JSON), or a built-in one: `webhooks-only`. | none |
+
+**n8n**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--port <port>` | n8n's local port. | `5678` |
+| `--n8n-version <tag>` | Docker mode: the n8n image tag. | `latest` (the image on disk, if present) |
+| `--volume <name>` | Docker mode: the Docker volume for n8n's data. | `n8n-ngrok-data` |
+| `--env-file <file>` | Docker and native modes: extra n8n settings (timezone, database, ...). | none |
+| `--keep-awake` | macOS: stop the Mac from idle-sleeping while running. Closing the lid still sleeps it. | off |
+
+**Tunnel-only**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--host <host>` | Where n8n runs. | `localhost` |
+| `--wait <seconds>` | How long to wait for n8n to come up. | `10` |
+| `--n8n-configured` | n8n already has the ngrok URL set; don't print the settings. | off |
+| `--local-url <url>` | The editor address to show, if it differs from `--host`/`--port`. | `http://<host>:<port>` |
+
+**Compose**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--dir <folder>` | Where to write `docker-compose.yml` and `.env`. Refuses to overwrite either. | current folder |
+
+**Other**
+
+| Flag | Description |
+|---|---|
+| `-h`, `--help` | Show help. |
+| `-v`, `--version` | Show the version. |
+
+**Environment variables**
+
+| Variable | Description |
+|---|---|
+| `NGROK_AUTHTOKEN` | Your ngrok authtoken, if you don't pass `--authtoken`. |
+| `NGROK_DOMAIN` | The domain to use, if you don't pass `--domain`. |
+
+## How it works
+
+When you start it in Docker or native mode, the launcher:
+
+1. Finds your ngrok authtoken and works out your public URL.
+2. Checks your traffic policy, if you passed one, so a mistake fails now instead of after n8n starts.
+3. Starts n8n with `N8N_WEBHOOK_URL`, `WEBHOOK_URL` and `N8N_PROXY_HOPS` set, so trigger nodes register
+   your public URL instead of `localhost`.
+4. On a brand-new instance, keeps the public URL closed until you create the owner account at
+   `http://localhost:5678`. Otherwise whoever reached your URL first could claim your instance.
+5. Opens the tunnel and prints your public URL and a short security checklist.
+
+While it runs, it:
+
+- checks every few seconds that n8n still has an owner. If n8n is reset, the public URL closes until you
+  create a new owner.
+- restarts n8n if it crashes, keeping the public URL up.
+- reconnects the tunnel if it dies without reporting it.
+
+Every webhook lives under the same URL: `https://<your-domain>/webhook/<path>`. Add integrations as new
+workflows; there's no need to run the launcher twice.
+
+Each tunnel is tagged `n8n-ngrok/<version>` in its ngrok endpoint metadata, so ngrok can count how many
+people use the launcher.
+
+## Troubleshooting
+
+- **"Another ngrok agent is already serving ..."**: something else is using your domain, usually an
+  `ngrok http` or another n8n-ngrok, possibly on another machine with the same account. Stop it and
+  rerun. Right after a previous run exits, the launcher waits up to 20 seconds for ngrok to release the
+  domain.
+- **"Port 5678 is already in use"**: n8n is probably already running. Attach to it with `--tunnel-only`,
+  or pick another `--port`.
+- **"Docker is not running"**: start Docker, or use [native](#native-n8n-installed-with-npm) or
+  [tunnel-only](#tunnel-only-n8n-already-running) mode.
+- **Account sign-in ends with "Error: Unauthorized"**: open the editor at your public URL, not
+  `localhost`. See [Connect accounts](#connect-accounts-google-slack-microsoft-).
+- **Your URL changed**: the launcher warns you. Update the webhook URL wherever you registered the old
+  one (GitHub, Stripe, ...). To go back to your free dev domain after using another one, pass it with
+  `--domain`; it's listed under Domains in the [ngrok dashboard](https://dashboard.ngrok.com/domains).
+- **Webhooks failed while it was stopped**: Stripe and Telegram retry for a while; Slack and Twilio mostly
+  don't. Use [Compose](#compose-always-on) for an always-on setup.
 
 ## Development
 
@@ -163,15 +311,16 @@ node dist/cli.js
 - `npm run build` compiles `src/` to `dist/`.
 - `npm test` runs unit tests. `node test/pack-check.mjs` installs the packed npm package into an empty
   project and runs it.
-- `test/compose.sh` runs the Compose setup end to end: crash recovery, a traffic policy, and (in CI)
-  a Docker daemon restart. `test/compose-existing.sh` tests the README's existing-Compose snippet.
-- `test/native.sh` tests `--runtime native`. Run it in a container with n8n 2.x from npm:
-  `docker build -f test/Dockerfile.native -t n8n-ngrok-native-test . && docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test`
 - `test/smoke.sh` (`N8N_VERSION=2.50.8 ./test/smoke.sh`) and `test/tunnel-only.sh` run end-to-end tests
-  against real n8n (need Docker and an ngrok authtoken). CI runs them for n8n 1.x, 2.x and 3.x when the
-  `NGROK_AUTHTOKEN` repo secret is set.
+  against real n8n. They need Docker and an ngrok authtoken. CI runs them for n8n 1.x, 2.x and 3.x when
+  the `NGROK_AUTHTOKEN` repo secret is set.
+- `test/compose.sh` runs the Compose setup end to end: crash recovery, a traffic policy, and (in CI) a
+  Docker daemon restart. `test/compose-existing.sh` tests the "Already have n8n in Compose?" snippet
+  above.
+- `test/native.sh` tests native mode. Run it in a container with n8n 2.x from npm:
+  `docker build -f test/Dockerfile.native -t n8n-ngrok-native-test . && docker run --rm -e NGROK_AUTHTOKEN n8n-ngrok-native-test`
 - `prototype/` holds the research scripts behind the design (traffic policy, owner check, form/chat pages).
-- Releases: bump `version` in `package.json`, then push a matching tag (`v0.1.1`). The release workflow
+- To release, bump `version` in `package.json` and push a matching tag (`v0.1.2`). The release workflow
   publishes to npm with trusted publishing and pushes the `ghcr.io/ngrok-samples/n8n-ngrok` image.
 
 ## License
