@@ -403,7 +403,7 @@ function banner(url: string, local: string, hasPolicy: boolean) {
     `  Public URL:  ${url}`,
     `  Webhooks:    ${url}/webhook/...`,
     `  Editor:      ${url}`,
-    `               Use this one to connect accounts (Google, Slack, Microsoft, ...).`,
+    `               Use this URL to connect accounts (Google, Slack, Microsoft, ...).`,
     `               ${local} also works, but account sign-ins fail from there.`,
     // n8n only accepts an OAuth callback from a browser logged in on the callback's address,
     // and the callback always goes to the public URL.
