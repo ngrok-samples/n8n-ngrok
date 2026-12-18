@@ -78,23 +78,45 @@ export async function openTunnel(o: ForwardOptions, log?: (msg: string) => void)
   }
 }
 
-/** End the whole ngrok session on exit so the domain is released right away for the next run. */
+/** Every ngrok session this process opened, so exit can close them all. */
+const sessions = new Set<{ close(): Promise<void> }>();
+
+/** End every ngrok session on exit so the domain is released right away for the next run. */
 export async function closeAll(): Promise<void> {
+  await Promise.all([...sessions].map((sess) => sess.close().catch(() => {})));
+  sessions.clear();
   if (ngrok) await ngrok.kill().catch(() => {});
 }
 
 async function forwardOnce(o: ForwardOptions): Promise<Listener> {
   const sdk = loadSdk();
-  {
-    return await sdk.forward({
-      addr: o.addr,
-      authtoken: o.authtoken,
-      domain: o.domain,
-      traffic_policy: o.trafficPolicy,
-      metadata: `n8n-ngrok/${o.version}`, // lets ngrok count adoption
-      onStatusChange: o.onStatus,
-      // Pooling stays off: a second agent on the same domain must fail loudly, not split webhook traffic.
-    });
+  // The session builder, unlike forward(), can set clientInfo. It puts "n8n-ngrok/<version>" first in the
+  // session's user agent, which is how ngrok's usage data attributes SDK sessions to a product.
+  const session = await new sdk.SessionBuilder()
+    .authtoken(o.authtoken)
+    .clientInfo('n8n-ngrok', o.version)
+    .handleDisconnection(() => { o.onStatus?.('closed'); return true; }) // true: keep reconnecting
+    .connect();
+  sessions.add(session);
+  try {
+    const endpoint = session.httpEndpoint().metadata(`n8n-ngrok/${o.version}`);
+    if (o.domain) endpoint.domain(o.domain);
+    if (o.trafficPolicy) endpoint.trafficPolicy(o.trafficPolicy);
+    // Pooling stays off: a second agent on the same domain must fail loudly, not split webhook traffic.
+    const addr = typeof o.addr === 'number' ? `localhost:${o.addr}` : o.addr;
+    const listener = await endpoint.listenAndForward(`http://${addr}`);
+    // One session per tunnel: closing the tunnel (watchdog reconnect, owner gate) closes its session too.
+    const closeListener = listener.close.bind(listener);
+    listener.close = async () => {
+      await closeListener().catch(() => {});
+      await session.close().catch(() => {});
+      sessions.delete(session);
+    };
+    return listener;
+  } catch (e) {
+    await session.close().catch(() => {});
+    sessions.delete(session);
+    throw e;
   }
 }
 
